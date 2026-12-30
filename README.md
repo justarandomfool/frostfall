@@ -54,6 +54,24 @@ forest, or pass `--seed <N>`):
 
 ---
 
+## Changelog
+
+### `v0.2.0` — Current release
+- **Layered snowy pines:** reworked into 10-sided smooth-shaded bough whorls (5–7 tiers near, 8-sided 4 tiers far) with curved snow caps, jagged drooping rims, dark green needle hems, closed watertight undersides, and zero dotted seams.
+- **Softer nearby shadows:** upgraded from 2048×2048 (3×3 PCF) to a **4096×4096** packed-depth shadow map with 12-tap Vogel-disk PCF rotated per pixel.
+- **Volumetric valley fog:** added a two-fifths-resolution raymarched mist pass hugging the lake and clearing with warm sun shafts through the shadow map.
+- **Better mountains & snowfall:** taller jagged multi-peak silhouettes and **5,000** crystal snowflakes drawn crisp after fog/post.
+- **Native 1920×1080 HiDPI:** default window changed to `1920×1080` with `high_dpi: true` (crisp native pixels instead of DPI-scaled `1280×720`) plus `--fullscreen`.
+- **Size:** `1.08 MB` (`1,132,032` bytes) standalone exe / `543.4 KB` (`556,437` bytes) zipped.
+
+### `v0.1.0` — First playable release *(removed during privacy scrub)*
+- Procedural snow valley, frozen lake, mountains, boulders, and clustered pine forest generated from a single seed with zero asset files.
+- Flat-shaded 4-sided pine tiers, 2048×2048 3×3 PCF shadows, analytic height fog, 1,500 soft snow particles, and procedural wind/snow/ice audio.
+- Standalone static-CRT Windows executable (`~1.1 MB`, `1,107,456` bytes), 1280×720 default window.
+- *Removed from GitHub Releases and git history because the original build and README embedded local file paths.*
+
+---
+
 ## Download
 
 Grab the ready-to-play build from the [Releases page](https://github.com/justarandomfool/frostfall/releases/latest):
