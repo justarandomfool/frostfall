@@ -80,7 +80,7 @@ Grab the ready-to-play build from the [Releases page](https://github.com/justara
 - **`frostfall.exe`** - single self-contained Windows 10/11 x64 file (**1.08 MB** / `1,132,032` bytes).
   No installer, no asset files, no VC++ redistributable needed.
 - **`frostfall-v0.2.0-windows-x64.zip`** - the same exe plus this README (**543.4 KB** / `556,437` bytes).
-- **`frostfall-linux-x86_64.tar.gz`** *(Linux)* - native x86_64 binary built on Ubuntu; run `./frostfall` (requires standard X11/OpenGL/ALSA runtime libraries).
+- **`frostfall-linux-x86_64.tar.gz`** *(Linux — Ubuntu, Fedora, CachyOS/Arch, etc.)* - native x86_64 binary built against Ubuntu's glibc for broad distro compatibility. Extract and run `./frostfall` (uses X11/XWayland, OpenGL, and ALSA/PipeWire; on Wayland desktops, XWayland works out of the box).
 
 Unzip (or just download the exe), double-click, click the window once to capture
 the mouse, and walk.
@@ -97,8 +97,15 @@ cargo run --release
 ```
 
 ```bash
-# Linux (Ubuntu/Debian)
+# Linux — Ubuntu / Debian
 sudo apt install libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev pkg-config
+
+# Linux — Fedora
+sudo dnf install libX11-devel libXi-devel mesa-libGL-devel alsa-lib-devel pkgconf-pkg-config
+
+# Linux — CachyOS / Arch
+sudo pacman -S libx11 libxi mesa alsa-lib pkgconf
+
 git clone https://github.com/justarandomfool/frostfall.git
 cd frostfall
 cargo run --release
