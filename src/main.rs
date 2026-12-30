@@ -201,9 +201,17 @@ mod winmouse {
 
 #[cfg(not(windows))]
 mod winmouse {
+    use macroquad::prelude::*;
+
     pub fn park_cursor() {}
+
     pub fn read_and_recenter() -> (f32, f32) {
-        (0.0, 0.0)
+        // macroquad accumulates X11 raw_mouse_motion into mouse_position while
+        // the cursor is grabbed, and mouse_delta_position() returns
+        // (last - current) in local [-1, 1] space. Convert back to pixel deltas
+        // with the same sign convention as the Windows cursor path.
+        let d = mouse_delta_position();
+        (-d.x * screen_width() * 0.5, -d.y * screen_height() * 0.5)
     }
 }
 
