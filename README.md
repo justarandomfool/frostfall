@@ -3,6 +3,8 @@
 [![Rust](https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![macroquad](https://img.shields.io/badge/engine-macroquad%200.4-blue)](https://macroquad.rs/)
 [![Assets](https://img.shields.io/badge/assets-0%20files%20(pure%20code)-brightgreen)](#why-pure-code)
+[![Size](https://img.shields.io/badge/exe%20size-1.08%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Download](https://img.shields.io/badge/zip%20size-543%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![Made with AI](https://img.shields.io/badge/made%20with-AI-8A2BE2)](#credits--transparency)
 [![Release](https://img.shields.io/github/v/release/justarandomfool/frostfall?label=latest)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows)](https://github.com/justarandomfool/frostfall/releases/latest)
@@ -29,7 +31,7 @@ external shader files exist anywhere in this repo. Everything is computed from a
 single deterministic seed (`20261230` by default — press `R` in-game for a new
 forest, or pass `--seed <N>`):
 
-- **~1.1 MB standalone Windows executable** (statically linked CRT via `+crt-static`)
+- **1.08 MB standalone Windows executable** (`1,132,032` bytes, statically linked CRT via `+crt-static`) — **543.4 KB** zipped (`556,437` bytes)
 - **Zero external asset folder** — download `frostfall.exe` and double-click
 - **Fast cold start** — the entire world builds in ~0.3 s and synthesises 15 WAV buffers in memory
 
@@ -56,9 +58,9 @@ forest, or pass `--seed <N>`):
 
 Grab the ready-to-play build from the [Releases page](https://github.com/justarandomfool/frostfall/releases/latest):
 
-- **`frostfall.exe`** - single self-contained Windows 10/11 x64 file (about 1.1 MB).
+- **`frostfall.exe`** - single self-contained Windows 10/11 x64 file (**1.08 MB** / `1,132,032` bytes).
   No installer, no asset files, no VC++ redistributable needed.
-- **`frostfall-v0.2.0-windows-x64.zip`** - the same exe plus this README.
+- **`frostfall-v0.2.0-windows-x64.zip`** - the same exe plus this README (**543.4 KB** / `556,437` bytes).
 
 Unzip (or just download the exe), double-click, click the window once to capture
 the mouse, and walk.
