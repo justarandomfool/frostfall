@@ -1,0 +1,4 @@
+# Statically link the C runtime so the release exe is a single self-contained
+# file that runs on any Windows 10/11 x64 machine without a VC++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

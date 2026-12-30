@@ -1,0 +1,1432 @@
+//! FROSTFALL — a procedural winter walk.
+//!
+//! Everything on screen (terrain, frozen lake, mountains, snowy pines, rocks,
+//! sky, snowflakes, shaders) is generated from code at start-up. No asset files.
+
+mod audio;
+mod noise;
+mod shaders;
+mod snow;
+mod world;
+
+use macroquad::conf::Conf as MqConf;
+use macroquad::miniquad::{
+    BlendFactor, BlendState, BlendValue, Comparison, CullFace, Equation, PipelineParams,
+    ShaderSource, UniformDesc, UniformType,
+};
+use macroquad::prelude::*;
+use std::f32::consts::TAU;
+
+// ---------------------------------------------------------------------------
+// Command line
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct Cli {
+    shot: Option<String>,
+    frames: u32,
+    bench: Option<f32>,
+    novsync: bool,
+    pose: Option<[f32; 4]>,
+    seed: Option<u32>,
+    fixed_time: Option<f32>,
+    hide_hud: bool,
+    spin: bool,
+    vsync: bool,
+    sound: bool,
+    size: Option<(f32, f32)>,
+    fullscreen: bool,
+}
+
+impl Cli {
+    fn from_env() -> Cli {
+        let mut c = Cli {
+            frames: 24,
+            ..Default::default()
+        };
+        let args: Vec<String> = std::env::args().collect();
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--shot" => {
+                    i += 1;
+                    c.shot = args.get(i).cloned();
+                }
+                "--frames" => {
+                    i += 1;
+                    c.frames = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(24);
+                }
+                "--bench" => {
+                    i += 1;
+                    c.bench = args.get(i).and_then(|s| s.parse().ok()).or(Some(10.0));
+                }
+                "--novsync" => c.novsync = true,
+                "--pose" => {
+                    i += 1;
+                    let v: Vec<f32> = args
+                        .get(i)
+                        .map(|s| s.split(',').filter_map(|t| t.trim().parse().ok()).collect())
+                        .unwrap_or_default();
+                    if v.len() >= 4 {
+                        c.pose = Some([v[0], v[1], v[2], v[3]]);
+                    }
+                }
+                "--seed" => {
+                    i += 1;
+                    c.seed = args.get(i).and_then(|s| s.parse().ok());
+                }
+                "--time" => {
+                    i += 1;
+                    c.fixed_time = args.get(i).and_then(|s| s.parse().ok());
+                }
+                "--nohud" => c.hide_hud = true,
+                "--spin" => c.spin = true,
+                "--vsync" => c.vsync = true,
+                "--sound" => c.sound = true,
+                "--fullscreen" => c.fullscreen = true,
+                "--size" => {
+                    i += 1;
+                    let v: Vec<f32> = args
+                        .get(i)
+                        .map(|s| s.split('x').filter_map(|t| t.trim().parse().ok()).collect())
+                        .unwrap_or_default();
+                    if v.len() >= 2 {
+                        c.size = Some((v[0], v[1]));
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        c
+    }
+}
+
+fn window_conf() -> MqConf {
+    let cli = Cli::from_env();
+    let novsync = (cli.novsync || cli.bench.is_some()) && !cli.vsync;
+    let (ww, wh) = cli
+        .size
+        .map(|(w, h)| (w.max(64.0) as i32, h.max(64.0) as i32))
+        .unwrap_or((1920, 1080));
+    let mq = miniquad::conf::Conf {
+        window_title: "FROSTFALL".to_owned(),
+        window_width: ww,
+        window_height: wh,
+        fullscreen: cli.fullscreen,
+        window_resizable: true,
+        high_dpi: true,
+        sample_count: 1,
+        platform: miniquad::conf::Platform {
+            swap_interval: if novsync { Some(0) } else { Some(1) },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    MqConf {
+        miniquad_conf: mq,
+        default_filter_mode: FilterMode::Linear,
+        // Keep the batch vertex count below 65536 so u16 index offsets are safe.
+        draw_call_vertex_capacity: 58000,
+        draw_call_index_capacity: 300000,
+        ..Default::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native cursor helper for mouse-look (recentres the cursor every frame)
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod winmouse {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, SetCursorPos};
+
+    fn client_center() -> Option<POINT> {
+        unsafe {
+            let hwnd = GetActiveWindow();
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetClientRect(hwnd, &mut rc) == 0 {
+                return None;
+            }
+            let mut c = POINT {
+                x: (rc.right - rc.left) / 2,
+                y: (rc.bottom - rc.top) / 2,
+            };
+            if ClientToScreen(hwnd, &mut c) == 0 {
+                return None;
+            }
+            Some(c)
+        }
+    }
+
+    pub fn park_cursor() {
+        if let Some(c) = client_center() {
+            unsafe {
+                SetCursorPos(c.x, c.y);
+            }
+        }
+    }
+
+    /// Returns cursor offset from the client-area centre in physical pixels and
+    /// recentres the cursor.
+    pub fn read_and_recenter() -> (f32, f32) {
+        let Some(c) = client_center() else {
+            return (0.0, 0.0);
+        };
+        unsafe {
+            let mut p = POINT { x: 0, y: 0 };
+            if GetCursorPos(&mut p) == 0 {
+                return (0.0, 0.0);
+            }
+            let dx = (p.x - c.x) as f32;
+            let dy = (p.y - c.y) as f32;
+            if dx != 0.0 || dy != 0.0 {
+                SetCursorPos(c.x, c.y);
+            }
+            (dx, dy)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod winmouse {
+    pub fn park_cursor() {}
+    pub fn read_and_recenter() -> (f32, f32) {
+        (0.0, 0.0)
+    }
+}
+
+/// Name of the OpenGL renderer the window ended up on (useful in benchmarks).
+#[cfg(windows)]
+fn gl_renderer_name() -> String {
+    #[link(name = "opengl32")]
+    unsafe extern "system" {
+        fn glGetString(name: u32) -> *const i8;
+    }
+    unsafe {
+        let p = glGetString(0x1F01);
+        if p.is_null() {
+            "unknown".to_owned()
+        } else {
+            std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn gl_renderer_name() -> String {
+    "unknown".to_owned()
+}
+
+// ---------------------------------------------------------------------------
+// Look & render setup
+// ---------------------------------------------------------------------------
+
+struct Look {
+    sun: Vec3,
+    sun_col: Vec3,
+    sky_amb: Vec3,
+    ground_amb: Vec3,
+    fog_cool: Vec3,
+    fog_warm: Vec3,
+    fog_density: f32,
+    fog_falloff: f32,
+    fog_volume: f32,
+    exposure: f32,
+}
+
+impl Look {
+    fn new() -> Look {
+        Look {
+            sun: world::sun_dir(),
+            sun_col: vec3(2.45, 1.36, 0.68),
+            sky_amb: vec3(0.125, 0.215, 0.46),
+            ground_amb: vec3(0.155, 0.19, 0.29),
+            fog_cool: vec3(0.29, 0.37, 0.62),
+            fog_warm: vec3(1.05, 0.55, 0.27),
+            fog_density: 0.0021,
+            fog_falloff: 1.0 / 75.0,
+            fog_volume: 0.070,
+            exposure: 0.92,
+        }
+    }
+}
+
+struct Renderer {
+    world_mat: Material,
+    shadow_mat: Material,
+    sky_mat: Material,
+    snow_mat: Material,
+    fog_mat: Material,
+    post_mat: Material,
+    sky_mesh: Mesh,
+    post_mesh: Mesh,
+    shadow_rt: RenderTarget,
+    scene_rt: RenderTarget,
+    fog_rt: RenderTarget,
+    scene_size: (u32, u32),
+    fog_size: (u32, u32),
+    shadow_dim: f32,
+}
+
+fn make_material(
+    vertex: &str,
+    fragment: &str,
+    pipeline: PipelineParams,
+    uniforms: Vec<(&str, UniformType)>,
+    textures: &[&str],
+) -> Material {
+    let params = MaterialParams {
+        pipeline_params: pipeline,
+        uniforms: uniforms
+            .into_iter()
+            .map(|(n, t)| UniformDesc::new(n, t))
+            .collect(),
+        textures: textures.iter().map(|s| s.to_string()).collect(),
+    };
+    load_material(ShaderSource::Glsl { vertex, fragment }, params)
+        .unwrap_or_else(|e| panic!("shader error: {e:?}"))
+}
+
+fn build_sky_mesh() -> Mesh {
+    const LON: usize = 20;
+    const LAT: usize = 12;
+    let mut verts = Vec::with_capacity((LAT + 1) * LON);
+    let mut idx = Vec::with_capacity(LAT * LON * 6);
+    for j in 0..=LAT {
+        let phi = (j as f32 / LAT as f32 - 0.5) * std::f32::consts::PI;
+        for i in 0..LON {
+            let th = i as f32 / LON as f32 * TAU;
+            let d = vec3(phi.cos() * th.cos(), phi.sin(), phi.cos() * th.sin());
+            verts.push(Vertex {
+                position: d,
+                uv: vec2(0.0, 0.0),
+                color: [255, 255, 255, 255],
+                normal: vec4(0.0, 1.0, 0.0, 0.0),
+            });
+        }
+    }
+    for j in 0..LAT {
+        for i in 0..LON {
+            let i1 = (i + 1) % LON;
+            let a = (j * LON + i) as u16;
+            let b = (j * LON + i1) as u16;
+            let c = ((j + 1) * LON + i) as u16;
+            let d = ((j + 1) * LON + i1) as u16;
+            idx.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    Mesh {
+        vertices: verts,
+        indices: idx,
+        texture: None,
+    }
+}
+
+fn build_post_mesh() -> Mesh {
+    let mk = |x: f32, y: f32, u: f32, v: f32| Vertex {
+        position: vec3(x, y, 0.0),
+        uv: vec2(u, v),
+        color: [255, 255, 255, 255],
+        normal: vec4(0.0, 0.0, 1.0, 0.0),
+    };
+    Mesh {
+        vertices: vec![
+            mk(-1.0, -1.0, 0.0, 0.0),
+            mk(1.0, -1.0, 1.0, 0.0),
+            mk(1.0, 1.0, 1.0, 1.0),
+            mk(-1.0, 1.0, 0.0, 1.0),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        texture: None,
+    }
+}
+
+impl Renderer {
+    fn new() -> Renderer {
+        let opaque = PipelineParams {
+            depth_write: true,
+            depth_test: Comparison::LessOrEqual,
+            cull_face: CullFace::Back,
+            ..Default::default()
+        };
+        let shadow_pipeline = PipelineParams {
+            depth_write: true,
+            depth_test: Comparison::LessOrEqual,
+            cull_face: CullFace::Back,
+            ..Default::default()
+        };
+        let sky_pipeline = PipelineParams {
+            depth_write: false,
+            depth_test: Comparison::Always,
+            cull_face: CullFace::Nothing,
+            ..Default::default()
+        };
+        let snow_pipeline = PipelineParams {
+            depth_write: false,
+            depth_test: Comparison::Always,
+            cull_face: CullFace::Nothing,
+            color_blend: Some(BlendState::new(
+                Equation::Add,
+                BlendFactor::Value(BlendValue::SourceAlpha),
+                BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+            )),
+            ..Default::default()
+        };
+        let post_pipeline = PipelineParams {
+            depth_write: false,
+            depth_test: Comparison::Always,
+            cull_face: CullFace::Nothing,
+            ..Default::default()
+        };
+
+        let world_mat = make_material(
+            shaders::WORLD_VERTEX,
+            shaders::WORLD_FRAGMENT,
+            opaque,
+            vec![
+                ("u_cam_pos", UniformType::Float3),
+                ("u_sun_dir", UniformType::Float3),
+                ("u_sun_col", UniformType::Float3),
+                ("u_sky_amb", UniformType::Float3),
+                ("u_ground_amb", UniformType::Float3),
+                ("u_fog_cool", UniformType::Float3),
+                ("u_fog_warm", UniformType::Float3),
+                ("u_fog_density", UniformType::Float1),
+                ("u_fog_falloff", UniformType::Float1),
+                ("u_time", UniformType::Float1),
+                ("u_exposure", UniformType::Float1),
+                ("u_light_vp", UniformType::Mat4),
+                ("u_shadow_texel", UniformType::Float2),
+                ("u_shadow_strength", UniformType::Float1),
+            ],
+            &["u_shadow_map"],
+        );
+        let shadow_mat = make_material(
+            shaders::SHADOW_VERTEX,
+            shaders::SHADOW_FRAGMENT,
+            shadow_pipeline,
+            vec![("u_light_vp", UniformType::Mat4)],
+            &[],
+        );
+        let sky_mat = make_material(
+            shaders::SKY_VERTEX,
+            shaders::SKY_FRAGMENT,
+            sky_pipeline,
+            vec![
+                ("u_cam_pos", UniformType::Float3),
+                ("u_sun_dir", UniformType::Float3),
+                ("u_fog_cool", UniformType::Float3),
+                ("u_fog_warm", UniformType::Float3),
+                ("u_time", UniformType::Float1),
+                ("u_exposure", UniformType::Float1),
+            ],
+            &[],
+        );
+        let snow_mat = make_material(
+            shaders::SNOW_VERTEX,
+            shaders::SNOW_FRAGMENT,
+            snow_pipeline,
+            vec![],
+            &[],
+        );
+        let fog_mat = make_material(
+            shaders::POST_VERTEX,
+            shaders::FOG_FRAGMENT,
+            post_pipeline,
+            vec![
+                ("u_cam_pos", UniformType::Float3),
+                ("u_cam_right", UniformType::Float3),
+                ("u_cam_up", UniformType::Float3),
+                ("u_cam_fwd", UniformType::Float3),
+                ("u_tan_half_fov", UniformType::Float1),
+                ("u_aspect", UniformType::Float1),
+                ("u_sun_dir", UniformType::Float3),
+                ("u_fog_cool", UniformType::Float3),
+                ("u_fog_warm", UniformType::Float3),
+                ("u_fog_density", UniformType::Float1),
+                ("u_time", UniformType::Float1),
+                ("u_exposure", UniformType::Float1),
+                ("u_light_vp", UniformType::Mat4),
+            ],
+            &["u_scene", "u_shadow_map"],
+        );
+        let post_mat = make_material(
+            shaders::POST_VERTEX,
+            shaders::POST_FRAGMENT,
+            post_pipeline,
+            vec![
+                ("u_texel", UniformType::Float2),
+                ("u_fog_texel", UniformType::Float2),
+                ("u_time", UniformType::Float1),
+            ],
+            &["u_scene", "u_fog"],
+        );
+
+        // Higher-resolution packed-depth shadow map (4096^2) for finer, softer
+        // tree and branch shadows near the player.
+        let shadow_dim = 4096.0;
+        let shadow_rt = render_target_ex(
+            4096,
+            4096,
+            RenderTargetParams {
+                sample_count: 1,
+                depth: true,
+            },
+        );
+        shadow_rt.texture.set_filter(FilterMode::Nearest);
+        let (pw, ph) = miniquad::window::screen_size();
+        let (w, h) = ((pw as u32).max(16), (ph as u32).max(16));
+        let scene_rt = make_scene_rt(w, h);
+        let (fw, fh) = fog_dims(w, h);
+        let fog_rt = make_fog_rt(fw, fh);
+
+        eprintln!("[frostfall] OpenGL renderer: {}", gl_renderer_name());
+        Renderer {
+            world_mat,
+            shadow_mat,
+            sky_mat,
+            snow_mat,
+            fog_mat,
+            post_mat,
+            sky_mesh: build_sky_mesh(),
+            post_mesh: build_post_mesh(),
+            shadow_rt,
+            scene_rt,
+            fog_rt,
+            scene_size: (w, h),
+            fog_size: (fw, fh),
+            shadow_dim,
+        }
+    }
+
+    fn ensure_scene_size(&mut self, w: u32, h: u32) {
+        if self.scene_size == (w, h) {
+            return;
+        }
+        self.scene_rt = make_scene_rt(w, h);
+        self.scene_size = (w, h);
+        let (fw, fh) = fog_dims(w, h);
+        self.fog_rt = make_fog_rt(fw, fh);
+        self.fog_size = (fw, fh);
+    }
+}
+
+/// The fog buffer runs at two-fifths resolution: the march is smooth and low
+/// frequency, and the post pass widens it back out with a tent filter.
+fn fog_dims(w: u32, h: u32) -> (u32, u32) {
+    (((w * 2) / 5).max(8), ((h * 2) / 5).max(8))
+}
+
+fn make_scene_rt(w: u32, h: u32) -> RenderTarget {
+    let rt = render_target_ex(
+        w,
+        h,
+        RenderTargetParams {
+            sample_count: 1,
+            depth: true,
+        },
+    );
+    rt.texture.set_filter(FilterMode::Linear);
+    rt
+}
+
+/// Low-resolution target for the volumetric fog buffer: RGB holds fog colour,
+/// alpha holds opacity.
+fn make_fog_rt(w: u32, h: u32) -> RenderTarget {
+    let rt = render_target_ex(
+        w.max(8),
+        h.max(8),
+        RenderTargetParams {
+            sample_count: 1,
+            depth: false,
+        },
+    );
+    rt.texture.set_filter(FilterMode::Linear);
+    rt
+}
+
+// ---------------------------------------------------------------------------
+// Player
+// ---------------------------------------------------------------------------
+
+struct Player {
+    pos: Vec3, // feet position
+    vel: Vec3,
+    yaw: f32,
+    pitch: f32,
+    bob_phase: f32,
+    bob: f32,
+    horizon_speed: f32,
+}
+
+struct MoveInput {
+    forward: bool,
+    back: bool,
+    left: bool,
+    right: bool,
+    sprint: bool,
+}
+
+impl Player {
+    fn from_world(w: &world::World) -> Player {
+        Player {
+            pos: vec3(w.spawn.x, w.spawn.y - 1.70, w.spawn.z),
+            vel: Vec3::ZERO,
+            yaw: -0.30,
+            pitch: 0.005,
+            bob_phase: 0.0,
+            bob: 0.0,
+            horizon_speed: 0.0,
+        }
+    }
+
+    fn reset(&mut self, w: &world::World) {
+        self.pos = vec3(w.spawn.x, w.spawn.y - 1.70, w.spawn.z);
+        self.vel = Vec3::ZERO;
+        self.yaw = -0.30;
+        self.pitch = 0.005;
+        self.bob_phase = 0.0;
+        self.bob = 0.0;
+    }
+
+    fn dir(&self) -> Vec3 {
+        let cp = self.pitch.cos();
+        vec3(self.yaw.sin() * cp, self.pitch.sin(), -self.yaw.cos() * cp)
+    }
+
+    fn right(&self) -> Vec3 {
+        vec3(self.yaw.cos(), 0.0, self.yaw.sin())
+    }
+
+    fn eye(&self) -> Vec3 {
+        let bob_y = (self.bob_phase * 2.0).sin() * 0.042 * self.bob;
+        let sway = self.bob_phase.sin() * 0.022 * self.bob;
+        self.pos + vec3(0.0, 1.70 + bob_y, 0.0) + self.right() * sway
+    }
+
+    /// Returns true when a footfall happens on this tick (for footsteps).
+    fn update(&mut self, w: &world::World, input: &MoveInput, dt: f32) -> bool {
+        let fwd = vec3(self.yaw.sin(), 0.0, -self.yaw.cos());
+        let right = vec3(self.yaw.cos(), 0.0, self.yaw.sin());
+        let mut wish = Vec3::ZERO;
+        if input.forward {
+            wish += fwd;
+        }
+        if input.back {
+            wish -= fwd;
+        }
+        if input.right {
+            wish += right;
+        }
+        if input.left {
+            wish -= right;
+        }
+        let wish = wish.normalize_or_zero();
+        let max_speed = if input.sprint { 7.0 } else { 4.0 };
+        let target = wish * max_speed;
+        let accel = if wish.length_squared() > 0.0 {
+            26.0
+        } else {
+            20.0
+        };
+        let cur = vec3(self.vel.x, 0.0, self.vel.z);
+        let dv = target - cur;
+        let dv_len = dv.length();
+        let max_step = accel * dt;
+        let new_h = if dv_len > max_step {
+            cur + dv / dv_len * max_step
+        } else {
+            target
+        };
+
+        let mut nx = self.pos.x + new_h.x * dt;
+        let mut nz = self.pos.z + new_h.z * dt;
+
+        for c in &w.colliders {
+            let dx = nx - c.x;
+            let dz = nz - c.z;
+            let rr = c.r + 0.36;
+            let d2 = dx * dx + dz * dz;
+            if d2 < rr * rr && d2 > 1.0e-6 {
+                let d = d2.sqrt();
+                let push = rr - d;
+                nx += dx / d * push;
+                nz += dz / d * push;
+            }
+        }
+        let r = (nx * nx + nz * nz).sqrt();
+        if r > world::PLAY_RADIUS {
+            let s = world::PLAY_RADIUS / r;
+            nx *= s;
+            nz *= s;
+        }
+        if dt > 1.0e-5 {
+            self.vel.x = (nx - self.pos.x) / dt;
+            self.vel.z = (nz - self.pos.z) / dt;
+        }
+        self.pos.x = nx;
+        self.pos.z = nz;
+        let gy = world::ground_height(nx, nz);
+        let k = 1.0 - (-16.0 * dt).exp();
+        self.pos.y += (gy - self.pos.y) * k;
+
+        self.horizon_speed = (self.vel.x * self.vel.x + self.vel.z * self.vel.z).sqrt();
+        let moving = (self.horizon_speed / 3.4).clamp(0.0, 1.25);
+        let prev_phase = self.bob_phase;
+        self.bob_phase += dt * self.horizon_speed * 1.9;
+        self.bob += (moving.min(1.0) - self.bob) * (1.0 - (-8.0 * dt).exp());
+        // footfall each pi radians of bob phase
+        (prev_phase / std::f32::consts::PI).floor()
+            != (self.bob_phase / std::f32::consts::PI).floor()
+            && self.horizon_speed > 0.8
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Game
+// ---------------------------------------------------------------------------
+
+struct Game {
+    r: Renderer,
+    world: world::World,
+    snow: snow::SnowSystem,
+    player: Player,
+    look: Look,
+    seed: u32,
+    time: f32,
+    shader_time: f32,
+    snow_dt: f32,
+    paused: bool,
+    captured: bool,
+    just_captured: bool,
+    fullscreen: bool,
+    hint_time: f32,
+    hide_hud: bool,
+    audio: Option<audio::AudioBank>,
+    mute_toast: f32,
+    mute_toast_muted: bool,
+    show_fps: bool,
+}
+
+impl Game {
+    fn new(seed: u32, hide_hud: bool) -> Game {
+        let t0 = std::time::Instant::now();
+        let w = world::World::build(seed);
+        eprintln!(
+            "[frostfall] world seed {} built in {:.0} ms: {} trees, {} colliders, {} regions",
+            seed,
+            t0.elapsed().as_secs_f32() * 1000.0,
+            w.tree_count,
+            w.colliders.len(),
+            w.regions.len()
+        );
+        let player = Player::from_world(&w);
+        Game {
+            r: Renderer::new(),
+            snow: snow::SnowSystem::new(seed),
+            world: w,
+            player,
+            look: Look::new(),
+            seed,
+            time: 0.0,
+            shader_time: 0.0,
+            snow_dt: 1.0 / 60.0,
+            paused: false,
+            captured: false,
+            just_captured: false,
+            fullscreen: false,
+            hint_time: 0.0,
+            hide_hud,
+            audio: None,
+            mute_toast: 0.0,
+            mute_toast_muted: false,
+            show_fps: false,
+        }
+    }
+
+    fn regen(&mut self) {
+        let new_seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223) ^ 0x9e37_79b9;
+        let t0 = std::time::Instant::now();
+        let w = world::World::build(new_seed);
+        eprintln!(
+            "[frostfall] world seed {} built in {:.0} ms: {} trees",
+            new_seed,
+            t0.elapsed().as_secs_f32() * 1000.0,
+            w.tree_count
+        );
+        self.world = w;
+        self.snow = snow::SnowSystem::new(new_seed);
+        self.player.reset(&self.world);
+        self.seed = new_seed;
+    }
+
+    fn capture_mouse(&mut self) {
+        set_cursor_grab(true);
+        show_mouse(false);
+        winmouse::park_cursor();
+        self.captured = true;
+        self.just_captured = true;
+        self.paused = false;
+    }
+
+    fn release_mouse(&mut self) {
+        set_cursor_grab(false);
+        show_mouse(true);
+        self.captured = false;
+        self.paused = true;
+    }
+
+    fn apply_look(&mut self, dx: f32, dy: f32) {
+        const SENS: f32 = 0.0023;
+        let dx = dx.clamp(-160.0, 160.0);
+        let dy = dy.clamp(-160.0, 160.0);
+        self.player.yaw += dx * SENS;
+        self.player.pitch = (self.player.pitch - dy * SENS).clamp(-1.35, 1.35);
+        if self.player.yaw > std::f32::consts::PI {
+            self.player.yaw -= TAU;
+        } else if self.player.yaw < -std::f32::consts::PI {
+            self.player.yaw += TAU;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Rendering
+    // -----------------------------------------------------------------------
+
+    fn render_scene(&mut self) {
+        let (pw, ph) = miniquad::window::screen_size();
+        let sw = (pw as u32).max(16);
+        let sh = (ph as u32).max(16);
+        self.r.ensure_scene_size(sw, sh);
+
+        let sun = self.look.sun;
+        let eye = self.player.eye();
+        let fwd = self.player.dir();
+        let st = self.shader_time;
+
+        // ---------------- Shadow map pass ----------------
+        let flat_fwd = vec3(self.player.yaw.sin(), 0.0, -self.player.yaw.cos());
+        let fx = eye.x + flat_fwd.x * 15.0;
+        let fz = eye.z + flat_fwd.z * 15.0;
+        let focus = vec3(fx, world::ground_height(fx, fz) + 2.0, fz);
+        let shadow_half = 52.0;
+        let light_vp = world::light_view_proj(focus, shadow_half, self.r.shadow_dim);
+
+        let shadow_cam = Camera3D {
+            position: Vec3::ZERO,
+            target: vec3(0.0, 0.0, -1.0),
+            up: Vec3::Y,
+            fovy: 1.0,
+            projection: Projection::Orthographics,
+            render_target: Some(self.r.shadow_rt.clone()),
+            aspect: Some(1.0),
+            z_near: 1.0,
+            z_far: 400.0,
+            ..Default::default()
+        };
+        set_camera(&shadow_cam);
+        clear_background(WHITE);
+        self.r.shadow_mat.set_uniform("u_light_vp", light_vp);
+        gl_use_material(&self.r.shadow_mat);
+        {
+            let w = &self.world;
+            for (mesh, center, radius) in &w.terrain {
+                if center.distance(focus) < shadow_half * 1.35 + radius + 4.0 {
+                    draw_mesh(mesh);
+                }
+            }
+            for region in &w.regions {
+                let d = region.center.distance(focus);
+                if d > shadow_half * 1.45 + region.radius + 12.0 {
+                    continue;
+                }
+                // Near-camera regions cast shadows from the full-detail mesh;
+                // farther ones use the lighter LOD, which is plenty at shadow
+                // map resolution and keeps the per-frame vertex stream small.
+                let use_near = (d - region.radius) < 24.0;
+                let meshes = if use_near { &region.near } else { &region.far };
+                for m in meshes {
+                    draw_mesh(m);
+                }
+            }
+            draw_mesh(&w.rocks);
+        }
+        gl_use_default_material();
+
+        // ---------------- Main scene into RT ----------------
+        let fovy = 60f32.to_radians();
+        let aspect = sw as f32 / sh as f32;
+        let scene_cam = Camera3D {
+            position: eye,
+            target: eye + fwd,
+            up: Vec3::Y,
+            fovy,
+            projection: Projection::Perspective,
+            render_target: Some(self.r.scene_rt.clone()),
+            aspect: Some(aspect),
+            z_near: 0.12,
+            z_far: 4200.0,
+            ..Default::default()
+        };
+        set_camera(&scene_cam);
+        clear_background(Color::new(0.10, 0.13, 0.22, 1.0));
+
+        // sky dome
+        self.r.sky_mat.set_uniform("u_cam_pos", eye);
+        self.r.sky_mat.set_uniform("u_sun_dir", sun);
+        self.r.sky_mat.set_uniform("u_fog_cool", self.look.fog_cool);
+        self.r.sky_mat.set_uniform("u_fog_warm", self.look.fog_warm);
+        self.r.sky_mat.set_uniform("u_time", st);
+        self.r.sky_mat.set_uniform("u_exposure", self.look.exposure);
+        gl_use_material(&self.r.sky_mat);
+        draw_mesh(&self.r.sky_mesh);
+
+        // opaque world
+        let wm = &self.r.world_mat;
+        wm.set_uniform("u_cam_pos", eye);
+        wm.set_uniform("u_sun_dir", sun);
+        wm.set_uniform("u_sun_col", self.look.sun_col);
+        wm.set_uniform("u_sky_amb", self.look.sky_amb);
+        wm.set_uniform("u_ground_amb", self.look.ground_amb);
+        wm.set_uniform("u_fog_cool", self.look.fog_cool);
+        wm.set_uniform("u_fog_warm", self.look.fog_warm);
+        wm.set_uniform("u_fog_density", self.look.fog_density);
+        wm.set_uniform("u_fog_falloff", self.look.fog_falloff);
+        wm.set_uniform("u_time", st);
+        wm.set_uniform("u_exposure", self.look.exposure);
+        wm.set_uniform("u_light_vp", light_vp);
+        wm.set_uniform(
+            "u_shadow_texel",
+            vec2(1.0 / self.r.shadow_dim, 1.0 / self.r.shadow_dim),
+        );
+        wm.set_uniform("u_shadow_strength", 0.94f32);
+        wm.set_texture("u_shadow_map", self.r.shadow_rt.texture.clone());
+        gl_use_material(&self.r.world_mat);
+
+        let hfov_half = (fovy * 0.5).tan().mul_add(aspect, 0.0).atan();
+        let cos_half = hfov_half.cos();
+        {
+            let w = &self.world;
+            for (mesh, center, radius) in &w.terrain {
+                if world::sphere_visible(*center, *radius, eye, fwd, cos_half) {
+                    draw_mesh(mesh);
+                }
+            }
+            let lake_c = vec3(world::LAKE_CX, world::LAKE_Y, world::LAKE_CZ);
+            if world::sphere_visible(lake_c, 25.0, eye, fwd, cos_half) {
+                draw_mesh(&w.ice);
+            }
+            for region in &w.regions {
+                if !world::sphere_visible(region.center, region.radius, eye, fwd, cos_half) {
+                    continue;
+                }
+                let d = region.center.distance(eye);
+                let use_near = (d - region.radius) < 58.0;
+                let meshes = if use_near { &region.near } else { &region.far };
+                for m in meshes {
+                    draw_mesh(m);
+                }
+            }
+            if world::sphere_visible(vec3(0.0, 2.0, 0.0), 178.0, eye, fwd, cos_half) {
+                draw_mesh(&w.rocks);
+            }
+            draw_mesh(&w.mountains);
+        }
+
+        // flush the opaque 3D pass
+        set_default_camera();
+        gl_use_default_material();
+
+        // ---------------- Volumetric fog (half resolution) ----------------
+        // The scene's alpha channel holds the encoded distance of every opaque
+        // pixel; the fog shader marches the low mist layer up to that distance,
+        // lighting each sample with a shadow-map lookup for soft sun shafts.
+        let cam_right = fwd.cross(Vec3::Y).normalize_or_zero();
+        let cam_up = cam_right.cross(fwd).normalize_or_zero();
+        let tan_half_fov = (fovy * 0.5).tan();
+        let fog_cam = Camera2D {
+            render_target: Some(self.r.fog_rt.clone()),
+            ..Default::default()
+        };
+        set_camera(&fog_cam);
+        {
+            let fm = &self.r.fog_mat;
+            fm.set_texture("u_scene", self.r.scene_rt.texture.clone());
+            fm.set_texture("u_shadow_map", self.r.shadow_rt.texture.clone());
+            fm.set_uniform("u_cam_pos", eye);
+            fm.set_uniform("u_cam_right", cam_right);
+            fm.set_uniform("u_cam_up", cam_up);
+            fm.set_uniform("u_cam_fwd", fwd);
+            fm.set_uniform("u_tan_half_fov", tan_half_fov);
+            fm.set_uniform("u_aspect", aspect);
+            fm.set_uniform("u_sun_dir", sun);
+            fm.set_uniform("u_fog_cool", self.look.fog_cool);
+            fm.set_uniform("u_fog_warm", self.look.fog_warm);
+            fm.set_uniform("u_fog_density", self.look.fog_volume);
+            fm.set_uniform("u_time", st);
+            fm.set_uniform("u_exposure", self.look.exposure);
+            fm.set_uniform("u_light_vp", light_vp);
+            gl_use_material(fm);
+            draw_mesh(&self.r.post_mesh);
+        }
+        set_default_camera();
+        gl_use_default_material();
+
+        // ---------------- Post processing to the backbuffer ----------------
+        self.r
+            .post_mat
+            .set_texture("u_scene", self.r.scene_rt.texture.clone());
+        self.r
+            .post_mat
+            .set_texture("u_fog", self.r.fog_rt.texture.clone());
+        self.r
+            .post_mat
+            .set_uniform("u_texel", vec2(1.0 / sw as f32, 1.0 / sh as f32));
+        self.r.post_mat.set_uniform(
+            "u_fog_texel",
+            vec2(
+                1.0 / self.r.fog_size.0 as f32,
+                1.0 / self.r.fog_size.1 as f32,
+            ),
+        );
+        self.r.post_mat.set_uniform("u_time", st);
+        gl_use_material(&self.r.post_mat);
+        draw_mesh(&self.r.post_mesh);
+        gl_use_default_material();
+
+        // ---------------- Falling snow (final overlay) ----------------
+        // Drawn after fog and post so the flakes stay crisp in front of the
+        // mist and never disturb the scene's depth-in-alpha channel.
+        let snow_mesh = self.snow.update_and_build(
+            eye,
+            cam_right,
+            cam_up,
+            fwd,
+            sun,
+            st,
+            self.snow_dt,
+            1.0,
+            tan_half_fov,
+        );
+        let snow_cam = Camera3D {
+            position: eye,
+            target: eye + fwd,
+            up: Vec3::Y,
+            fovy,
+            projection: Projection::Perspective,
+            render_target: None,
+            aspect: Some(aspect),
+            z_near: 0.12,
+            z_far: 4200.0,
+            ..Default::default()
+        };
+        set_camera(&snow_cam);
+        gl_use_material(&self.r.snow_mat);
+        draw_mesh(snow_mesh);
+        set_default_camera();
+        gl_use_default_material();
+    }
+
+    fn draw_text_shadow(&self, text: &str, x: f32, y: f32, size: u16, color: Color) {
+        draw_text_ex(
+            text,
+            x + 1.5,
+            y + 1.5,
+            TextParams {
+                font_size: size,
+                color: Color::new(0.01, 0.02, 0.06, color.a * 0.6),
+                ..Default::default()
+            },
+        );
+        draw_text_ex(
+            text,
+            x,
+            y,
+            TextParams {
+                font_size: size,
+                color,
+                ..Default::default()
+            },
+        );
+    }
+
+    fn draw_spaced(&self, text: &str, x: f32, y: f32, size: u16, spacing: f32, color: Color) {
+        let mut cx = x;
+        for ch in text.chars() {
+            let s = ch.to_string();
+            self.draw_text_shadow(&s, cx, y, size, color);
+            cx += measure_text(&s, None, size, 1.0).width + spacing;
+        }
+    }
+
+    fn draw_hud(&self, sw: f32, sh: f32) {
+        if self.hide_hud {
+            return;
+        }
+        // title
+        self.draw_spaced(
+            "FROSTFALL",
+            30.0,
+            46.0,
+            22,
+            5.5,
+            Color::new(0.96, 0.97, 1.0, 0.90),
+        );
+
+        if self.show_fps {
+            let label = format!("{:.0} fps", get_fps());
+            let w = measure_text(&label, None, 18, 1.0).width;
+            self.draw_text_shadow(
+                &label,
+                sw - w - 28.0,
+                42.0,
+                18,
+                Color::new(0.94, 0.96, 1.0, 0.82),
+            );
+        }
+
+        // controls hint fades after a while
+        let t = self.hint_time;
+        let fade = if self.paused {
+            1.0
+        } else {
+            1.0 - ((t - 13.0) / 2.5).clamp(0.0, 1.0)
+        };
+        if fade > 0.01 {
+            let a = fade * 0.85;
+            let col = Color::new(0.93, 0.95, 1.0, a);
+            let y0 = sh - 62.0;
+            self.draw_text_shadow(
+                "WASD  walk    Shift  stride    Mouse  look",
+                30.0,
+                y0,
+                19,
+                col,
+            );
+            let sound_state = match &self.audio {
+                Some(b) if !b.muted => "sound: on",
+                Some(_) => "sound: off",
+                None => "sound: n/a",
+            };
+            self.draw_text_shadow(
+                &format!(
+                    "M  {sound_state}    Esc  pause    F3  fps    F11  fullscreen    R  new forest"
+                ),
+                30.0,
+                y0 + 25.0,
+                19,
+                Color::new(0.93, 0.95, 1.0, a * 0.78),
+            );
+        }
+
+        // sound toggle toast (top centre)
+        if self.mute_toast > 0.0 {
+            let t = self.mute_toast;
+            let fade_in = (t / 0.35).clamp(0.0, 1.0);
+            let fade_out = ((t - 1.9) / 0.7).clamp(0.0, 1.0);
+            let a = fade_in.min(fade_out);
+            if a > 0.01 {
+                let label = if self.mute_toast_muted {
+                    "SOUND OFF"
+                } else {
+                    "SOUND ON"
+                };
+                let mut total = 0.0;
+                let size = 20u16;
+                let spacing = 4.0;
+                for ch in label.chars() {
+                    total += measure_text(&ch.to_string(), None, size, 1.0).width + spacing;
+                }
+                total -= spacing;
+                self.draw_spaced(
+                    label,
+                    sw * 0.5 - total * 0.5,
+                    48.0,
+                    size,
+                    spacing,
+                    Color::new(0.96, 0.97, 1.0, a * 0.92),
+                );
+            }
+        }
+
+        if self.paused {
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.015, 0.025, 0.06, 0.55));
+            let cx = sw * 0.5;
+            let cy = sh * 0.5;
+            let title = "PAUSED";
+            let size = 40u16;
+            let spacing = 10.0;
+            let mut total = 0.0;
+            for ch in title.chars() {
+                total += measure_text(&ch.to_string(), None, size, 1.0).width + spacing;
+            }
+            total -= spacing;
+            self.draw_spaced(
+                title,
+                cx - total * 0.5,
+                cy - 30.0,
+                size,
+                spacing,
+                Color::new(0.97, 0.98, 1.0, 0.95),
+            );
+            let sub = "Click to step back into the snow";
+            let dim = measure_text(sub, None, 22, 1.0);
+            self.draw_text_shadow(
+                sub,
+                cx - dim.width * 0.5,
+                cy + 12.0,
+                22,
+                Color::new(0.90, 0.93, 1.0, 0.86),
+            );
+            let sub2 = "R  grow a new forest";
+            let dim2 = measure_text(sub2, None, 17, 1.0);
+            self.draw_text_shadow(
+                sub2,
+                cx - dim2.width * 0.5,
+                cy + 42.0,
+                17,
+                Color::new(0.80, 0.86, 1.0, 0.6),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let cli = Cli::from_env();
+    let seed = cli.seed.unwrap_or(20_261_230);
+    let mut game = Game::new(seed, cli.hide_hud);
+    game.hide_hud = cli.hide_hud;
+
+    let headless_mode = cli.shot.is_some() || cli.bench.is_some();
+
+    // Synthesised sounds are uploaded once; the wind loop starts immediately in
+    // interactive mode (or in benchmark mode with --sound) and footstep variants
+    // are played as the player steps.
+    game.audio = audio::AudioBank::load(!headless_mode || cli.sound).await;
+
+    // initial pose override
+    if let Some([x, z, yaw_deg, pitch_deg]) = cli.pose {
+        game.player.pos.x = x;
+        game.player.pos.z = z;
+        game.player.pos.y = world::ground_height(x, z);
+        game.player.yaw = yaw_deg.to_radians();
+        game.player.pitch = pitch_deg.to_radians();
+    }
+
+    if !headless_mode {
+        game.capture_mouse();
+    } else {
+        show_mouse(false);
+    }
+    if cli.fullscreen {
+        game.fullscreen = true;
+    }
+    if let Some((w, h)) = cli.size {
+        request_new_screen_size(w, h);
+    }
+
+    let mut frame_idx: u32 = 0;
+    let mut bench_times: Vec<f32> = Vec::new();
+    let mut bench_elapsed = 0.0f32;
+    let bench_warmup = 1.5f32;
+    let bench_pose = cli.pose;
+    let bench_spin = cli.spin;
+    let mut bench_over20 = 0usize;
+    let mut bench_over33 = 0usize;
+
+    const FIXED_DT: f32 = 1.0 / 60.0;
+
+    loop {
+        let raw_dt = get_frame_time() as f32;
+        let dt = if headless_mode {
+            FIXED_DT
+        } else {
+            raw_dt.clamp(0.0005, 0.05)
+        };
+
+        // -------- time --------
+        game.time += dt;
+        game.shader_time = match cli.fixed_time {
+            Some(t) => t + game.time,
+            None => game.time,
+        };
+        game.snow_dt = dt;
+        if game.mute_toast > 0.0 {
+            game.mute_toast = (game.mute_toast - dt).max(0.0);
+        }
+
+        let sw = screen_width();
+        let sh = screen_height();
+
+        // -------- input & simulation --------
+        if headless_mode {
+            if cli.bench.is_some() {
+                if let Some([_, _, yaw0, pitch0]) = bench_pose {
+                    // Hold the requested pose; optionally spin slowly to cover
+                    // every direction from this vantage point.
+                    if bench_spin {
+                        game.player.yaw = yaw0.to_radians() + game.time * 0.55;
+                    }
+                    game.player.pitch = pitch0.to_radians();
+                } else {
+                    // scripted stroll: walk forward while sweeping the view left/right
+                    let t = game.time;
+                    game.player.yaw = 0.02 + (t * 0.42).sin() * 1.05;
+                    game.player.pitch = 0.05 + (t * 0.31).cos() * 0.05;
+                    let input = MoveInput {
+                        forward: true,
+                        back: false,
+                        left: false,
+                        right: false,
+                        sprint: false,
+                    };
+                    let stepped = game.player.update(&game.world, &input, dt);
+                    if stepped && cli.sound {
+                        let ice = world::on_ice(game.player.pos.x, game.player.pos.z);
+                        if let Some(bank) = game.audio.as_mut() {
+                            bank.footstep(ice);
+                        }
+                    }
+                }
+            }
+        } else {
+            game.hint_time += dt;
+            if is_key_pressed(KeyCode::Escape) {
+                if game.paused {
+                    game.capture_mouse();
+                } else {
+                    game.release_mouse();
+                }
+            }
+            if is_key_pressed(KeyCode::F11) {
+                game.fullscreen = !game.fullscreen;
+                set_fullscreen(game.fullscreen);
+            }
+            if is_key_pressed(KeyCode::F3) {
+                game.show_fps = !game.show_fps;
+            }
+            if is_key_pressed(KeyCode::R) {
+                game.regen();
+                if !game.captured {
+                    game.paused = true;
+                }
+            }
+            if is_key_pressed(KeyCode::M) {
+                if let Some(bank) = game.audio.as_mut() {
+                    let muted = bank.toggle_mute();
+                    game.mute_toast = 2.6;
+                    game.mute_toast_muted = muted;
+                }
+            }
+            if game.paused {
+                if is_mouse_button_pressed(MouseButton::Left) && game.hint_time > 0.2 {
+                    game.capture_mouse();
+                }
+            } else if game.captured {
+                if game.just_captured {
+                    game.just_captured = false;
+                } else {
+                    let (dx, dy) = winmouse::read_and_recenter();
+                    game.apply_look(dx, dy);
+                }
+                let input = MoveInput {
+                    forward: is_key_down(KeyCode::W) || is_key_down(KeyCode::Up),
+                    back: is_key_down(KeyCode::S) || is_key_down(KeyCode::Down),
+                    left: is_key_down(KeyCode::A) || is_key_down(KeyCode::Left),
+                    right: is_key_down(KeyCode::D) || is_key_down(KeyCode::Right),
+                    sprint: is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift),
+                };
+                let stepped = game.player.update(&game.world, &input, dt);
+                if stepped {
+                    let ice = world::on_ice(game.player.pos.x, game.player.pos.z);
+                    if let Some(bank) = game.audio.as_mut() {
+                        bank.footstep(ice);
+                    }
+                }
+            }
+        }
+
+        // -------- render --------
+        game.render_scene();
+        if !cli.hide_hud {
+            set_default_camera();
+            game.draw_hud(sw, sh);
+        }
+
+        // -------- screenshot / bench --------
+        frame_idx += 1;
+        if let Some(path) = &cli.shot {
+            if frame_idx >= cli.frames {
+                let img = get_screen_data();
+                img.export_png(path);
+                println!("saved screenshot {} ({}x{})", path, img.width, img.height);
+                std::process::exit(0);
+            }
+        }
+        if let Some(dur) = cli.bench {
+            if game.time > bench_warmup && raw_dt > 0.0 {
+                bench_times.push(raw_dt);
+                bench_elapsed += raw_dt;
+                if raw_dt > 0.020 {
+                    bench_over20 += 1;
+                }
+                if raw_dt > 1.0 / 30.0 {
+                    bench_over33 += 1;
+                }
+            }
+            if bench_elapsed >= dur {
+                let mut ts = bench_times.clone();
+                ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let n = ts.len().max(1);
+                let sum: f32 = ts.iter().sum();
+                let avg_fps = n as f32 / sum.max(1e-6);
+                let pct = |p: f32| ts[((n as f32 - 1.0) * p).round() as usize];
+                let p50 = pct(0.50) * 1000.0;
+                let p95 = pct(0.95) * 1000.0;
+                let p99 = pct(0.99) * 1000.0;
+                let max_ms = ts[n - 1] * 1000.0;
+                let (pw, ph) = miniquad::window::screen_size();
+                println!(
+                    "BENCH seed={} gpu=\"{}\" res={}x{} frames={} dur={:.1}s avg_fps={:.1} p50={:.2}ms p95={:.2}ms p99={:.2}ms max={:.2}ms (~{:.0} fps 1% low) over20ms={} over33ms={} end=({:.1},{:.1}) yaw={:.2}",
+                    seed,
+                    gl_renderer_name(),
+                    pw as u32,
+                    ph as u32,
+                    n,
+                    bench_elapsed,
+                    avg_fps,
+                    p50,
+                    p95,
+                    p99,
+                    max_ms,
+                    1000.0 / p99.max(0.001),
+                    bench_over20,
+                    bench_over33,
+                    game.player.pos.x,
+                    game.player.pos.z,
+                    game.player.yaw
+                );
+                std::process::exit(0);
+            }
+        }
+
+        next_frame().await;
+    }
+}
