@@ -8,7 +8,7 @@
 [![Made with AI](https://img.shields.io/badge/made%20with-AI-8A2BE2)](#credits--transparency)
 [![Release](https://img.shields.io/github/v/release/justarandomfool/frostfall?label=latest)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6?logo=windows)](https://github.com/justarandomfool/frostfall/releases/latest)
 
 A first-person winter walk through a procedurally generated snow forest: a frozen
 lake, tall snow-laden pines, jagged mountain peaks, low-lying volumetric valley
@@ -80,6 +80,7 @@ Grab the ready-to-play build from the [Releases page](https://github.com/justara
 - **`frostfall.exe`** - single self-contained Windows 10/11 x64 file (**1.08 MB** / `1,132,032` bytes).
   No installer, no asset files, no VC++ redistributable needed.
 - **`frostfall-v0.2.0-windows-x64.zip`** - the same exe plus this README (**543.4 KB** / `556,437` bytes).
+- **`frostfall-linux-x86_64.tar.gz`** *(Linux)* - native x86_64 binary built on Ubuntu; run `./frostfall` (requires standard X11/OpenGL/ALSA runtime libraries).
 
 Unzip (or just download the exe), double-click, click the window once to capture
 the mouse, and walk.
@@ -89,6 +90,15 @@ the mouse, and walk.
 To build and run from source:
 
 ```powershell
+# Windows
+git clone https://github.com/justarandomfool/frostfall.git
+cd frostfall
+cargo run --release
+```
+
+```bash
+# Linux (Ubuntu/Debian)
+sudo apt install libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev pkg-config
 git clone https://github.com/justarandomfool/frostfall.git
 cd frostfall
 cargo run --release
