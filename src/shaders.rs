@@ -9,6 +9,7 @@ attribute vec4 normal;
 
 uniform mat4 Projection;
 uniform mat4 Model;
+uniform float u_time;
 
 varying vec3 v_world;
 varying vec3 v_normal;
@@ -18,6 +19,11 @@ varying float v_mat;
 
 void main() {
     vec4 wp = Model * vec4(position, 1.0);
+    // Gentle foliage motion leaves the cached shadow geometry stable.
+    if (normal.w > 0.5 && normal.w < 1.5) {
+        float gust = sin(u_time * 0.72 + wp.x * 0.12 + wp.z * 0.09);
+        wp.x += 0.045 * gust * clamp(wp.y * 0.08 + 0.35, 0.0, 1.0);
+    }
     v_world = wp.xyz;
     v_normal = normal.xyz;
     v_mat = normal.w;
@@ -50,6 +56,9 @@ uniform mat4 u_light_vp;
 uniform vec2 u_shadow_texel;
 uniform float u_shadow_strength;
 uniform sampler2D u_shadow_map;
+uniform sampler2D u_reflection;
+uniform mat4 u_reflect_vp;
+uniform float u_reflect_enabled;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -168,7 +177,9 @@ void main() {
     float ndl = dot(N, L);
     vec3 col;
 
-    if (mat > 3.5) {
+    if (mat > 4.5) {
+        col = albedo * 2.8;
+    } else if (mat > 3.5) {
         // ---------------- FROZEN LAKE ICE ----------------
         vec2 wp = v_world.xz;
         float n1 = fbm3(wp * 0.30 + vec2(3.2, 8.1));
@@ -194,6 +205,18 @@ void main() {
         iceCol += vec3(0.012, 0.060, 0.085) * pow(1.0 - max(dot(N, V), 0.0), 2.5);
         iceCol += u_sun_col * (pow(sd, 380.0) * 2.8 + pow(sd, 30.0) * 0.16);
         iceCol += vec3(0.34, 0.50, 0.64) * crack * 0.36;
+        vec4 rp = u_reflect_vp * vec4(v_world, 1.0);
+        vec2 ruv = rp.xy / max(rp.w, 0.0001) * 0.5 + 0.5;
+        ruv += (iceN.xz * 0.013);
+        if (u_reflect_enabled > 0.5 && rp.w > 0.0 &&
+            ruv.x > 0.0 && ruv.x < 1.0 && ruv.y > 0.0 && ruv.y < 1.0) {
+            vec4 reflected = texture2D(u_reflection, ruv);
+            float mask = smoothstep(0.0, 0.025, reflected.a);
+            // The scene target is already tone-mapped. Convert back to a
+            // rough linear approximation before the shared final grading.
+            vec3 rc = pow(max(reflected.rgb, vec3(0.0)), vec3(2.2));
+            iceCol = mix(iceCol, rc, mask * (0.22 + 0.53 * fres));
+        }
 
         vec3 sN = normalize(vec3((n2 - 0.5) * 0.22, 1.0, (vnoise(wp * 2.1 + 9.0) - 0.5) * 0.22));
         float sNdl = clamp((dot(sN, L) + 0.38) / 1.38, 0.0, 1.0);
@@ -817,5 +840,40 @@ void main() {
     col += g * 0.012;
 
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"#;
+
+pub const MIST_VERTEX: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+uniform mat4 Projection;
+uniform vec3 u_cam_pos;
+varying vec2 v_uv;
+varying vec4 v_col;
+varying float v_dist;
+void main() {
+    v_uv = texcoord;
+    v_col = color0 / 255.0;
+    v_dist = length(position - u_cam_pos);
+    gl_Position = Projection * vec4(position, 1.0);
+}
+"#;
+
+pub const MIST_FRAGMENT: &str = r#"#version 100
+precision highp float;
+uniform sampler2D u_scene;
+uniform vec2 u_texel;
+varying vec2 v_uv;
+varying vec4 v_col;
+varying float v_dist;
+void main() {
+    float depth = texture2D(u_scene, gl_FragCoord.xy * u_texel).a;
+    if (v_dist > depth * depth * 300.0) discard;
+    vec2 p = v_uv * 2.0 - 1.0;
+    float a = max(1.0 - dot(p,p), 0.0);
+    a = a * a * v_col.a;
+    if (a < 0.004) discard;
+    gl_FragColor = vec4(v_col.rgb, a);
 }
 "#;

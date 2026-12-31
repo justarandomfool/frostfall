@@ -14,6 +14,12 @@ use crate::noise::Rng;
 
 const COUNT: usize = 5000;
 
+/// How far above the camera the snow volume is centred. With a 10.5 m half
+/// height the box reaches from ~1.3 m below the player's feet to ~18 m above
+/// eye level, so nearly every simulated flake is in the air instead of being
+/// wasted underground (the old camera-centred box put over a third below you).
+const Y_OFF: f32 = 7.5;
+
 pub struct SnowSystem {
     pos: Vec<Vec3>,
     fall: Vec<f32>,
@@ -45,7 +51,7 @@ fn signed_pow(v: f32, exp: f32) -> f32 {
 impl SnowSystem {
     pub fn new(seed: u32) -> Self {
         let mut rng = Rng::new(seed ^ 0x51f0_9a3c);
-        let half = vec3(22.0, 11.0, 22.0);
+        let half = vec3(22.0, 10.5, 22.0);
         let mut pos = Vec::with_capacity(COUNT);
         let mut fall = Vec::with_capacity(COUNT);
         let mut size = Vec::with_capacity(COUNT);
@@ -134,9 +140,11 @@ impl SnowSystem {
             let v = vec3(wind.x + sx, -self.fall[i], wind.z + sz);
             let mut p = self.pos[i] + v * dt;
             let rel = p - cam;
+            // Wrap around a volume centred Y_OFF above the eye. `w` is the
+            // flake position relative to the camera.
             let w = vec3(
                 wrap(rel.x, self.half.x),
-                wrap(rel.y, self.half.y),
+                wrap(rel.y - Y_OFF, self.half.y) + Y_OFF,
                 wrap(rel.z, self.half.z),
             );
             p = cam + w;

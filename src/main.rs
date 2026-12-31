@@ -4,7 +4,9 @@
 //! sky, snowflakes, shaders) is generated from code at start-up. No asset files.
 
 mod audio;
+mod gpu;
 mod noise;
+mod scenery;
 mod shaders;
 mod snow;
 mod world;
@@ -400,19 +402,24 @@ impl Look {
 
 struct Renderer {
     world_mat: Material,
-    shadow_mat: Material,
     sky_mat: Material,
     snow_mat: Material,
+    mist_mat: Material,
     fog_mat: Material,
     post_mat: Material,
     sky_mesh: Mesh,
     post_mesh: Mesh,
     shadow_rt: RenderTarget,
     scene_rt: RenderTarget,
+    reflection_rt: RenderTarget,
     fog_rt: RenderTarget,
     scene_size: (u32, u32),
+    full_size: (u32, u32),
     fog_size: (u32, u32),
     shadow_dim: f32,
+    shadow_vp: Mat4,
+    shadow_focus: Vec3,
+    shadow_valid: bool,
 }
 
 fn make_material(
@@ -496,12 +503,6 @@ impl Renderer {
             cull_face: CullFace::Back,
             ..Default::default()
         };
-        let shadow_pipeline = PipelineParams {
-            depth_write: true,
-            depth_test: Comparison::LessOrEqual,
-            cull_face: CullFace::Back,
-            ..Default::default()
-        };
         let sky_pipeline = PipelineParams {
             depth_write: false,
             depth_test: Comparison::Always,
@@ -545,15 +546,10 @@ impl Renderer {
                 ("u_light_vp", UniformType::Mat4),
                 ("u_shadow_texel", UniformType::Float2),
                 ("u_shadow_strength", UniformType::Float1),
+                ("u_reflect_vp", UniformType::Mat4),
+                ("u_reflect_enabled", UniformType::Float1),
             ],
-            &["u_shadow_map"],
-        );
-        let shadow_mat = make_material(
-            shaders::SHADOW_VERTEX,
-            shaders::SHADOW_FRAGMENT,
-            shadow_pipeline,
-            vec![("u_light_vp", UniformType::Mat4)],
-            &[],
+            &["u_shadow_map", "u_reflection"],
         );
         let sky_mat = make_material(
             shaders::SKY_VERTEX,
@@ -572,6 +568,16 @@ impl Renderer {
         let snow_mat = make_material(
             shaders::SNOW_VERTEX,
             shaders::SNOW_FRAGMENT,
+            snow_pipeline,
+            vec![
+                ("u_cam_pos", UniformType::Float3),
+                ("u_texel", UniformType::Float2),
+            ],
+            &["u_scene"],
+        );
+        let mist_mat = make_material(
+            shaders::MIST_VERTEX,
+            shaders::MIST_FRAGMENT,
             snow_pipeline,
             vec![
                 ("u_cam_pos", UniformType::Float3),
@@ -612,12 +618,13 @@ impl Renderer {
             &["u_scene", "u_fog"],
         );
 
-        // Higher-resolution packed-depth shadow map (4096^2) for finer, softer
-        // tree and branch shadows near the player.
-        let shadow_dim = 4096.0;
+        // Packed-depth shadow map (2048^2) with a rotated 12-tap PCF disk: the
+        // soft penumbra hides the coarser texel grid while costing a quarter of
+        // the fill and memory of 4096^2.
+        let shadow_dim = 2048.0;
         let shadow_rt = render_target_ex(
-            4096,
-            4096,
+            2048,
+            2048,
             RenderTargetParams {
                 sample_count: 1,
                 depth: true,
@@ -625,44 +632,73 @@ impl Renderer {
         );
         shadow_rt.texture.set_filter(FilterMode::Nearest);
         let (pw, ph) = miniquad::window::screen_size();
-        let (w, h) = ((pw as u32).max(16), (ph as u32).max(16));
+        let (sw, sh) = ((pw as u32).max(16), (ph as u32).max(16));
+        let (w, h) = scene_dims(sw, sh);
         let scene_rt = make_scene_rt(w, h);
-        let (fw, fh) = fog_dims(w, h);
+        let (fw, fh) = fog_dims(sw, sh);
         let fog_rt = make_fog_rt(fw, fh);
 
         eprintln!("[frostfall] OpenGL renderer: {}", gl_renderer_name());
         Renderer {
             world_mat,
-            shadow_mat,
             sky_mat,
             snow_mat,
+            mist_mat,
             fog_mat,
             post_mat,
             sky_mesh: build_sky_mesh(),
             post_mesh: build_post_mesh(),
             shadow_rt,
             scene_rt,
+            reflection_rt: make_scene_rt((w / 3).max(16), (h / 3).max(16)),
             fog_rt,
             scene_size: (w, h),
+            full_size: (sw, sh),
             fog_size: (fw, fh),
             shadow_dim,
+            shadow_vp: Mat4::IDENTITY,
+            shadow_focus: Vec3::ZERO,
+            shadow_valid: false,
         }
     }
 
-    fn ensure_scene_size(&mut self, w: u32, h: u32) {
-        if self.scene_size == (w, h) {
+    /// `sw`/`sh` are the physical backbuffer pixels; the 3D scene target is
+    /// sized from them at `RENDER_SCALE` while the fog buffer is sized from the
+    /// full backbuffer.
+    fn ensure_scene_size(&mut self, sw: u32, sh: u32) {
+        if self.full_size == (sw, sh) {
             return;
         }
-        self.scene_rt = make_scene_rt(w, h);
-        self.scene_size = (w, h);
-        let (fw, fh) = fog_dims(w, h);
-        self.fog_rt = make_fog_rt(fw, fh);
-        self.fog_size = (fw, fh);
+        self.full_size = (sw, sh);
+        let (w, h) = scene_dims(sw, sh);
+        if self.scene_size != (w, h) {
+            self.scene_rt = make_scene_rt(w, h);
+            self.reflection_rt = make_scene_rt((w / 3).max(16), (h / 3).max(16));
+            self.scene_size = (w, h);
+        }
+        let (fw, fh) = fog_dims(sw, sh);
+        if self.fog_size != (fw, fh) {
+            self.fog_rt = make_fog_rt(fw, fh);
+            self.fog_size = (fw, fh);
+        }
     }
 }
 
-/// The fog buffer runs at two-fifths resolution: the march is smooth and low
-/// frequency, and the post pass widens it back out with a tent filter.
+/// Fraction of the backbuffer resolution the 3D scene is rendered at before
+/// being upscaled in the post pass. The HUD, snowflakes and post effects still
+/// draw at native resolution.
+const RENDER_SCALE: f32 = 0.8;
+
+fn scene_dims(w: u32, h: u32) -> (u32, u32) {
+    (
+        ((w as f32 * RENDER_SCALE).round() as u32).max(16),
+        ((h as f32 * RENDER_SCALE).round() as u32).max(16),
+    )
+}
+
+/// The fog buffer runs at two-fifths of the full backbuffer resolution: the
+/// march is smooth and low frequency, and the post pass widens it back out
+/// with a tent filter.
 fn fog_dims(w: u32, h: u32) -> (u32, u32) {
     (((w * 2) / 5).max(8), ((h * 2) / 5).max(8))
 }
@@ -840,6 +876,10 @@ struct Game {
     r: Renderer,
     world: world::World,
     snow: snow::SnowSystem,
+    scenery: Mesh,
+    gpu: gpu::GpuWorld,
+    footprints: Vec<(Vec3, f32, f32)>,
+    left_step: bool,
     player: Player,
     look: Look,
     seed: u32,
@@ -871,9 +911,16 @@ impl Game {
             w.regions.len()
         );
         let player = Player::from_world(&w);
+        let r = Renderer::new();
+        let scenery = scenery::build(seed);
+        let gpu = gpu::GpuWorld::new(&w, &scenery);
         Game {
-            r: Renderer::new(),
+            r,
+            gpu,
             snow: snow::SnowSystem::new(seed),
+            scenery,
+            footprints: Vec::new(),
+            left_step: false,
             world: w,
             player,
             look: Look::new(),
@@ -904,10 +951,27 @@ impl Game {
             t0.elapsed().as_secs_f32() * 1000.0,
             w.tree_count
         );
+        self.gpu.destroy();
+        self.scenery = scenery::build(new_seed);
+        self.gpu = gpu::GpuWorld::new(&w, &self.scenery);
         self.world = w;
         self.snow = snow::SnowSystem::new(new_seed);
+        self.footprints.clear();
         self.player.reset(&self.world);
         self.seed = new_seed;
+        self.r.shadow_valid = false;
+    }
+
+    fn record_step(&mut self) {
+        let side = if self.left_step { -0.13 } else { 0.13 };
+        self.left_step = !self.left_step;
+        let p = self.player.pos + self.player.right() * side;
+        if !world::on_ice(p.x, p.z) {
+            self.footprints.push((p, self.player.yaw, self.time));
+            if self.footprints.len() > 96 {
+                self.footprints.remove(0);
+            }
+        }
     }
 
     fn capture_mouse(&mut self) {
@@ -948,6 +1012,8 @@ impl Game {
         let sw = (pw as u32).max(16);
         let sh = (ph as u32).max(16);
         self.r.ensure_scene_size(sw, sh);
+        // Size of the (scaled) 3D scene target; the backbuffer is sw x sh.
+        let (rw, rh) = self.r.scene_size;
 
         let sun = self.look.sun;
         let eye = self.player.eye();
@@ -955,64 +1021,137 @@ impl Game {
         let st = self.shader_time;
 
         // ---------------- Shadow map pass ----------------
-        let flat_fwd = vec3(self.player.yaw.sin(), 0.0, -self.player.yaw.cos());
-        let fx = eye.x + flat_fwd.x * 15.0;
-        let fz = eye.z + flat_fwd.z * 15.0;
-        let focus = vec3(fx, world::ground_height(fx, fz) + 2.0, fz);
+        // The light matrix follows the player's position (not the view
+        // direction), so turning on the spot never invalidates it, and the
+        // 2048^2 packed-depth map is only re-rendered once the player has
+        // walked a few metres away from where it was last captured. Between
+        // redraws the whole shadow pass is skipped.
         let shadow_half = 52.0;
-        let light_vp = world::light_view_proj(focus, shadow_half, self.r.shadow_dim);
+        let focus = vec3(
+            self.player.pos.x,
+            world::ground_height(self.player.pos.x, self.player.pos.z) + 2.0,
+            self.player.pos.z,
+        );
+        let moved = vec2(
+            focus.x - self.r.shadow_focus.x,
+            focus.z - self.r.shadow_focus.z,
+        )
+        .length();
+        if !self.r.shadow_valid || moved > 2.5 {
+            let light_vp = world::light_view_proj(focus, shadow_half, self.r.shadow_dim);
+            self.r.shadow_vp = light_vp;
+            self.r.shadow_focus = focus;
+            self.r.shadow_valid = true;
 
-        let shadow_cam = Camera3D {
-            position: Vec3::ZERO,
-            target: vec3(0.0, 0.0, -1.0),
-            up: Vec3::Y,
-            fovy: 1.0,
-            projection: Projection::Orthographics,
-            render_target: Some(self.r.shadow_rt.clone()),
-            aspect: Some(1.0),
-            z_near: 1.0,
-            z_far: 400.0,
-            ..Default::default()
-        };
-        set_camera(&shadow_cam);
-        clear_background(WHITE);
-        self.r.shadow_mat.set_uniform("u_light_vp", light_vp);
-        gl_use_material(&self.r.shadow_mat);
-        {
-            let w = &self.world;
-            for (mesh, center, radius) in &w.terrain {
-                if center.distance(focus) < shadow_half * 1.35 + radius + 4.0 {
-                    draw_mesh(mesh);
-                }
-            }
-            for region in &w.regions {
-                let d = region.center.distance(focus);
-                if d > shadow_half * 1.45 + region.radius + 12.0 {
-                    continue;
-                }
-                // Near-camera regions cast shadows from the full-detail mesh;
-                // farther ones use the lighter LOD, which is plenty at shadow
-                // map resolution and keeps the per-frame vertex stream small.
-                let use_near = (d - region.radius) < 24.0;
-                let meshes = if use_near { &region.near } else { &region.far };
-                for m in meshes {
-                    draw_mesh(m);
-                }
-            }
-            draw_mesh(&w.rocks);
+            let shadow_cam = Camera3D {
+                position: Vec3::ZERO,
+                target: vec3(0.0, 0.0, -1.0),
+                up: Vec3::Y,
+                fovy: 1.0,
+                projection: Projection::Orthographics,
+                render_target: Some(self.r.shadow_rt.clone()),
+                aspect: Some(1.0),
+                z_near: 1.0,
+                z_far: 400.0,
+                ..Default::default()
+            };
+            set_camera(&shadow_cam);
+            clear_background(WHITE);
+            self.gpu.shadow(
+                self.r.shadow_rt.render_pass.raw_miniquad_id(),
+                &self.world,
+                focus,
+                light_vp,
+            );
         }
-        gl_use_default_material();
+        let light_vp = self.r.shadow_vp;
 
         // ---------------- Main scene into RT ----------------
         // Vertical FOV: 60 degrees in landscape. Square and portrait windows
         // widen it (to keep a horizontal FOV of at least 70 degrees) up to 90
         // degrees, so a 9:16 display frames the valley instead of telephoto-cropping it.
-        let aspect = sw as f32 / sh as f32;
+        let aspect = rw as f32 / rh as f32;
         let min_h_fov = 70f32.to_radians();
         let fovy_portrait = 2.0 * ((min_h_fov * 0.5).tan() / aspect.max(0.05)).atan();
         let fovy = fovy_portrait
             .clamp(60f32.to_radians(), 90f32.to_radians())
             .max(60f32.to_radians());
+        // Set shared world uniforms before either the reflection or scene pass.
+        let wm = &self.r.world_mat;
+        wm.set_uniform("u_cam_pos", eye);
+        wm.set_uniform("u_sun_dir", sun);
+        wm.set_uniform("u_sun_col", self.look.sun_col);
+        wm.set_uniform("u_sky_amb", self.look.sky_amb);
+        wm.set_uniform("u_ground_amb", self.look.ground_amb);
+        wm.set_uniform("u_fog_cool", self.look.fog_cool);
+        wm.set_uniform("u_fog_warm", self.look.fog_warm);
+        wm.set_uniform("u_fog_density", self.look.fog_density);
+        wm.set_uniform("u_fog_falloff", self.look.fog_falloff);
+        wm.set_uniform("u_time", st);
+        wm.set_uniform("u_exposure", self.look.exposure);
+        wm.set_uniform("u_light_vp", light_vp);
+        wm.set_uniform(
+            "u_shadow_texel",
+            vec2(1.0 / self.r.shadow_dim, 1.0 / self.r.shadow_dim),
+        );
+        wm.set_uniform("u_shadow_strength", 0.94f32);
+        wm.set_texture("u_shadow_map", self.r.shadow_rt.texture.clone());
+        gl_use_material(&self.r.world_mat);
+
+        let lake_c = vec3(world::LAKE_CX, world::LAKE_Y, world::LAKE_CZ);
+        let reflect = eye.distance(lake_c) < 75.0
+            && world::sphere_visible(
+                lake_c,
+                26.0,
+                eye,
+                fwd,
+                (fovy * 0.5).tan().mul_add(aspect, 0.0).atan().cos(),
+            );
+        let mirror = |p: Vec3| vec3(p.x, 2.0 * world::LAKE_Y - p.y, p.z);
+        let reflection_cam = Camera3D {
+            position: mirror(eye),
+            target: mirror(eye + fwd),
+            up: -Vec3::Y,
+            fovy,
+            projection: Projection::Perspective,
+            render_target: Some(self.r.reflection_rt.clone()),
+            aspect: Some(aspect),
+            z_near: 0.12,
+            z_far: 4200.0,
+            ..Default::default()
+        };
+        wm.set_uniform(
+            "u_reflect_vp",
+            macroquad::camera::Camera::matrix(&reflection_cam),
+        );
+        wm.set_uniform("u_reflect_enabled", if reflect { 1.0f32 } else { 0.0f32 });
+        if reflect {
+            set_camera(&reflection_cam);
+            clear_background(Color::new(0.0, 0.0, 0.0, 0.0));
+            // Only trees are reflected. The ice shader fills empty pixels with
+            // its procedural sky reflection.
+            let shadow = self.r.shadow_rt.texture.raw_miniquad_id();
+            self.gpu.scene(
+                self.r.reflection_rt.render_pass.raw_miniquad_id(),
+                &self.world,
+                macroquad::camera::Camera::matrix(&reflection_cam),
+                eye,
+                fwd,
+                0.0,
+                &self.look,
+                st,
+                light_vp,
+                1.0 / self.r.shadow_dim,
+                macroquad::camera::Camera::matrix(&reflection_cam),
+                false,
+                shadow,
+                shadow,
+                true,
+            );
+            set_default_camera();
+            gl_use_default_material();
+        }
+        wm.set_texture("u_reflection", self.r.reflection_rt.texture.clone());
         let scene_cam = Camera3D {
             position: eye,
             target: eye + fwd,
@@ -1038,56 +1177,39 @@ impl Game {
         gl_use_material(&self.r.sky_mat);
         draw_mesh(&self.r.sky_mesh);
 
-        // opaque world
-        let wm = &self.r.world_mat;
-        wm.set_uniform("u_cam_pos", eye);
-        wm.set_uniform("u_sun_dir", sun);
-        wm.set_uniform("u_sun_col", self.look.sun_col);
-        wm.set_uniform("u_sky_amb", self.look.sky_amb);
-        wm.set_uniform("u_ground_amb", self.look.ground_amb);
-        wm.set_uniform("u_fog_cool", self.look.fog_cool);
-        wm.set_uniform("u_fog_warm", self.look.fog_warm);
-        wm.set_uniform("u_fog_density", self.look.fog_density);
-        wm.set_uniform("u_fog_falloff", self.look.fog_falloff);
-        wm.set_uniform("u_time", st);
-        wm.set_uniform("u_exposure", self.look.exposure);
-        wm.set_uniform("u_light_vp", light_vp);
-        wm.set_uniform(
-            "u_shadow_texel",
-            vec2(1.0 / self.r.shadow_dim, 1.0 / self.r.shadow_dim),
-        );
-        wm.set_uniform("u_shadow_strength", 0.94f32);
-        wm.set_texture("u_shadow_map", self.r.shadow_rt.texture.clone());
-        gl_use_material(&self.r.world_mat);
-
         let hfov_half = (fovy * 0.5).tan().mul_add(aspect, 0.0).atan();
         let cos_half = hfov_half.cos();
-        {
-            let w = &self.world;
-            for (mesh, center, radius) in &w.terrain {
-                if world::sphere_visible(*center, *radius, eye, fwd, cos_half) {
-                    draw_mesh(mesh);
-                }
+        let shadow = self.r.shadow_rt.texture.raw_miniquad_id();
+        let reflection = self.r.reflection_rt.texture.raw_miniquad_id();
+        self.gpu.scene(
+            self.r.scene_rt.render_pass.raw_miniquad_id(),
+            &self.world,
+            macroquad::camera::Camera::matrix(&scene_cam),
+            eye,
+            fwd,
+            cos_half,
+            &self.look,
+            st,
+            light_vp,
+            1.0 / self.r.shadow_dim,
+            macroquad::camera::Camera::matrix(&reflection_cam),
+            reflect,
+            shadow,
+            reflection,
+            false,
+        );
+        gl_use_material(&self.r.world_mat);
+        let birds = scenery::birds(st);
+        draw_mesh(&birds);
+        let mut tracks = scenery::Builder::new();
+        for &(p, yaw, born) in &self.footprints {
+            let age = (self.time - born) / 90.0;
+            if age < 1.0 {
+                tracks.footprint(p, yaw, age.clamp(0.0, 1.0));
             }
-            let lake_c = vec3(world::LAKE_CX, world::LAKE_Y, world::LAKE_CZ);
-            if world::sphere_visible(lake_c, 25.0, eye, fwd, cos_half) {
-                draw_mesh(&w.ice);
-            }
-            for region in &w.regions {
-                if !world::sphere_visible(region.center, region.radius, eye, fwd, cos_half) {
-                    continue;
-                }
-                let d = region.center.distance(eye);
-                let use_near = (d - region.radius) < 58.0;
-                let meshes = if use_near { &region.near } else { &region.far };
-                for m in meshes {
-                    draw_mesh(m);
-                }
-            }
-            if world::sphere_visible(vec3(0.0, 2.0, 0.0), 178.0, eye, fwd, cos_half) {
-                draw_mesh(&w.rocks);
-            }
-            draw_mesh(&w.mountains);
+        }
+        if !tracks.mesh.indices.is_empty() {
+            draw_mesh(&tracks.mesh);
         }
 
         // flush the opaque 3D pass
@@ -1136,9 +1258,11 @@ impl Game {
         self.r
             .post_mat
             .set_texture("u_fog", self.r.fog_rt.texture.clone());
+        // FXAA taps are in scene-target texels (the scene target is upscaled to
+        // the backbuffer by this same pass).
         self.r
             .post_mat
-            .set_uniform("u_texel", vec2(1.0 / sw as f32, 1.0 / sh as f32));
+            .set_uniform("u_texel", vec2(1.0 / rw as f32, 1.0 / rh as f32));
         self.r.post_mat.set_uniform(
             "u_fog_texel",
             vec2(
@@ -1187,6 +1311,16 @@ impl Game {
             .set_texture("u_scene", self.r.scene_rt.texture.clone());
         gl_use_material(&self.r.snow_mat);
         draw_mesh(snow_mesh);
+        let vapour = scenery::vapour(st, eye, fwd, cam_right, cam_up);
+        self.r.mist_mat.set_uniform("u_cam_pos", eye);
+        self.r
+            .mist_mat
+            .set_uniform("u_texel", vec2(1.0 / sw as f32, 1.0 / sh as f32));
+        self.r
+            .mist_mat
+            .set_texture("u_scene", self.r.scene_rt.texture.clone());
+        gl_use_material(&self.r.mist_mat);
+        draw_mesh(&vapour);
         set_default_camera();
         gl_use_default_material();
     }
@@ -1309,7 +1443,7 @@ impl Game {
                 let size = px(20.0);
                 let spacing = 4.0 * s;
                 for ch in label.chars() {
-                    total += measure_text(&ch.to_string(), None, size, 1.0).width + spacing;
+                    total += measure_text(ch.to_string(), None, size, 1.0).width + spacing;
                 }
                 total -= spacing;
                 self.draw_spaced(
@@ -1332,7 +1466,7 @@ impl Game {
             let spacing = 10.0 * s;
             let mut total = 0.0;
             for ch in title.chars() {
-                total += measure_text(&ch.to_string(), None, size, 1.0).width + spacing;
+                total += measure_text(ch.to_string(), None, size, 1.0).width + spacing;
             }
             total -= spacing;
             self.draw_spaced(
@@ -1465,6 +1599,9 @@ async fn main() {
                         sprint: false,
                     };
                     let stepped = game.player.update(&game.world, &input, dt);
+                    if stepped {
+                        game.record_step();
+                    }
                     if stepped && cli.sound {
                         let ice = world::on_ice(game.player.pos.x, game.player.pos.z);
                         if let Some(bank) = game.audio.as_mut() {
@@ -1495,12 +1632,12 @@ async fn main() {
                     game.paused = true;
                 }
             }
-            if is_key_pressed(KeyCode::M) {
-                if let Some(bank) = game.audio.as_mut() {
-                    let muted = bank.toggle_mute();
-                    game.mute_toast = 2.6;
-                    game.mute_toast_muted = muted;
-                }
+            if is_key_pressed(KeyCode::M)
+                && let Some(bank) = game.audio.as_mut()
+            {
+                let muted = bank.toggle_mute();
+                game.mute_toast = 2.6;
+                game.mute_toast_muted = muted;
             }
             if game.paused {
                 if is_mouse_button_pressed(MouseButton::Left) && game.hint_time > 0.2 {
@@ -1522,6 +1659,9 @@ async fn main() {
                 };
                 let stepped = game.player.update(&game.world, &input, dt);
                 if stepped {
+                    game.record_step();
+                }
+                if stepped {
                     let ice = world::on_ice(game.player.pos.x, game.player.pos.z);
                     if let Some(bank) = game.audio.as_mut() {
                         bank.footstep(ice);
@@ -1539,13 +1679,13 @@ async fn main() {
 
         // -------- screenshot / bench --------
         frame_idx += 1;
-        if let Some(path) = &cli.shot {
-            if frame_idx >= cli.frames {
-                let img = get_screen_data();
-                img.export_png(path);
-                println!("saved screenshot {} ({}x{})", path, img.width, img.height);
-                std::process::exit(0);
-            }
+        if let Some(path) = &cli.shot
+            && frame_idx >= cli.frames
+        {
+            let img = get_screen_data();
+            img.export_png(path);
+            println!("saved screenshot {} ({}x{})", path, img.width, img.height);
+            std::process::exit(0);
         }
         if let Some(dur) = cli.bench {
             if game.time > bench_warmup && raw_dt > 0.0 {

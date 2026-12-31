@@ -174,7 +174,7 @@ fn make_snow_step(seed: u32) -> Vec<f32> {
     let slip = rng.range(0.92, 1.10);
     let thump_hz = rng.range(58.0, 78.0);
 
-    for i in 0..n {
+    for (i, sample) in out.iter_mut().enumerate() {
         let ts = i as f32 / SR as f32;
         let noise = rng.range(-1.0, 1.0);
         // Crunch body: bandpass sweeping down as the foot compacts the snow.
@@ -204,7 +204,7 @@ fn make_snow_step(seed: u32) -> Vec<f32> {
         let thump = (TAU * thump_hz * ts).sin() * (-ts * 42.0).exp() * 0.38;
         // gentle release at the very start and end
         let edge = (ts / 0.002).clamp(0.0, 1.0) * ((dur - ts) / 0.035).clamp(0.0, 1.0);
-        out[i] = (band * env * 0.92 + lowp * env * 0.58 + squeak + thump) * edge;
+        *sample = (band * env * 0.92 + lowp * env * 0.58 + squeak + thump) * edge;
     }
     normalize(&mut out, 0.50);
     out
@@ -235,7 +235,7 @@ fn make_ice_step(seed: u32) -> Vec<f32> {
     let mut sc2 = Svf::new();
     let thunk_hz = rng.range(95.0, 130.0);
 
-    for i in 0..n {
+    for (i, sample) in out.iter_mut().enumerate() {
         let ts = i as f32 / SR as f32;
         let noise = rng.range(-1.0, 1.0);
         let (_, _, click) = hp.process(noise, click_fc, 0.55);
@@ -266,7 +266,7 @@ fn make_ice_step(seed: u32) -> Vec<f32> {
         let thunk = (TAU * thunk_hz * ts).sin() * (-ts * 55.0).exp() * 0.22;
         s += thunk;
         let edge = ((dur - ts) / 0.02).clamp(0.0, 1.0);
-        out[i] = s * edge;
+        *sample = s * edge;
     }
     normalize(&mut out, 0.46);
     out

@@ -1381,6 +1381,11 @@ fn tree_density(x: f32, z: f32) -> f32 {
     if r < 8.0 {
         return 0.0;
     }
+    let cabin_dx = x - crate::scenery::CABIN_X;
+    let cabin_dz = z - crate::scenery::CABIN_Z;
+    if cabin_dx * cabin_dx + cabin_dz * cabin_dz < 7.0 * 7.0 {
+        return 0.0;
+    }
     let dsx = x - SPAWN_X;
     let dsz = z - SPAWN_Z;
     if dsx * dsx + dsz * dsz < 7.5 * 7.5 {
@@ -1427,9 +1432,18 @@ fn tree_density(x: f32, z: f32) -> f32 {
     d
 }
 
+/// Forest regions form an `REGION_GRID x REGION_GRID` grid of `REGION_CELL`
+/// metre squares (42 m here). Finer cells mean the near/far LOD choice, the
+/// frustum cull and the shadow casters are decided per small group of trees:
+/// a handful of trees at the edge of a cell keep their full detail without
+/// dragging every distant tree in an 84 m quarter of the valley up with them.
+const REGION_GRID: i32 = 8;
+const REGION_CELL: f32 = 2.0 * TERRAIN_HALF / REGION_GRID as f32;
+
 fn build_forest(seed: u32) -> (Vec<Region>, Vec<Collider>, usize) {
     const RSTEP: f32 = 4.8;
-    let mut buckets: Vec<Vec<(f32, f32, u32)>> = vec![Vec::new(); 16];
+    let grid = (REGION_GRID * REGION_GRID) as usize;
+    let mut buckets: Vec<Vec<(f32, f32, u32)>> = vec![Vec::new(); grid];
     let mut rng = Rng::new(seed.wrapping_mul(7919).wrapping_add(17));
     let n = ((2.0 * (TERRAIN_HALF - 3.0)) / RSTEP).floor() as i32;
     let mut count = 0usize;
@@ -1446,12 +1460,12 @@ fn build_forest(seed: u32) -> (Vec<Region>, Vec<Collider>, usize) {
             if accept_roll >= d {
                 continue;
             }
-            let cx = ((x + TERRAIN_HALF) / (CHUNK_CELLS as f32 * CHUNK_STEP)).floor() as i32;
-            let cz = ((z + TERRAIN_HALF) / (CHUNK_CELLS as f32 * CHUNK_STEP)).floor() as i32;
-            if !(0..4).contains(&cx) || !(0..4).contains(&cz) {
+            let cx = ((x + TERRAIN_HALF) / REGION_CELL).floor() as i32;
+            let cz = ((z + TERRAIN_HALF) / REGION_CELL).floor() as i32;
+            if !(0..REGION_GRID).contains(&cx) || !(0..REGION_GRID).contains(&cz) {
                 continue;
             }
-            buckets[(cz * 4 + cx) as usize].push((x, z, seed_roll));
+            buckets[(cz * REGION_GRID + cx) as usize].push((x, z, seed_roll));
             count += 1;
             let r = (x * x + z * z).sqrt();
             if r < 112.0 {
@@ -1467,12 +1481,13 @@ fn build_forest(seed: u32) -> (Vec<Region>, Vec<Collider>, usize) {
         }
     }
 
-    let mut regions = Vec::with_capacity(16);
-    for cz in 0..4 {
-        for cx in 0..4 {
-            let list = &buckets[cz * 4 + cx];
-            let x0 = -TERRAIN_HALF + cx as f32 * CHUNK_CELLS as f32 * CHUNK_STEP;
-            let z0 = -TERRAIN_HALF + cz as f32 * CHUNK_CELLS as f32 * CHUNK_STEP;
+    let half_cell = REGION_CELL * 0.5;
+    let mut regions = Vec::with_capacity(grid);
+    for cz in 0..REGION_GRID {
+        for cx in 0..REGION_GRID {
+            let list = &buckets[(cz * REGION_GRID + cx) as usize];
+            let x0 = -TERRAIN_HALF + cx as f32 * REGION_CELL;
+            let z0 = -TERRAIN_HALF + cz as f32 * REGION_CELL;
             let mut ymin = f32::MAX;
             let mut ymax = f32::MIN;
             for &(x, z, _) in list {
@@ -1484,6 +1499,11 @@ fn build_forest(seed: u32) -> (Vec<Region>, Vec<Collider>, usize) {
                 ymin = 0.0;
                 ymax = 0.0;
             }
+            // Tight bounding sphere around the cell and its trees (crowns can
+            // reach ~12 m above the highest ground in the cell).
+            let cy = (ymin + ymax) * 0.5 + 3.0;
+            let vy = ((ymax - ymin) * 0.5 + 12.0).max(0.0);
+            let radius = (half_cell * half_cell * 2.0 + vy * vy).sqrt() + 3.0;
             let mut near_b = TreeMesh::new();
             let mut far_b = TreeMesh::new();
             for &(x, z, seed_roll) in list {
@@ -1492,11 +1512,10 @@ fn build_forest(seed: u32) -> (Vec<Region>, Vec<Collider>, usize) {
                 build_tree(&mut near_b, origin, seed_roll, false);
                 build_tree(&mut far_b, origin, seed_roll, true);
             }
-            let center = vec3(x0 + 42.0, (ymin + ymax) * 0.5 + 3.0, z0 + 42.0);
-            let _ = (ymin, ymax);
+            let center = vec3(x0 + half_cell, cy, z0 + half_cell);
             regions.push(Region {
                 center,
-                radius: 70.0,
+                radius,
                 near: near_b.finish(),
                 far: far_b.finish(),
             });
@@ -1710,6 +1729,13 @@ impl World {
             tree_density(x, z) > 0.22
         });
         colliders.extend(rock_cols);
+        for dx in [-1.5, 0.0, 1.5] {
+            colliders.push(Collider {
+                x: crate::scenery::CABIN_X + dx,
+                z: crate::scenery::CABIN_Z,
+                r: 2.0,
+            });
+        }
         let spawn = vec3(SPAWN_X, ground_height(SPAWN_X, SPAWN_Z) + 1.70, SPAWN_Z);
         World {
             terrain,

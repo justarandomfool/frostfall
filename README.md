@@ -68,7 +68,11 @@ script). They are not read by the game.
 
 ## Changelog
 
-### `v0.3.0` — Current release
+### `v0.4.0` — Current release
+- Immutable GPU buffers for static world geometry, cached 2048-square shadows and 80% scene rendering with native-resolution HUD.
+- Added a woodland cabin, footprints, birds, breath, chimney smoke, undergrowth, logs, foliage motion and tree reflections on ice.
+
+### `v0.3.0`
 - **New mountain skyline:** replaced the polar noise cones with a hand-tuned
   ridge skeleton — a near massif, a distant range and snow-plastered spurs and
   gullies, warped with crags and snow-filled couloirs — for a recognisable
@@ -112,9 +116,9 @@ script). They are not read by the game.
 Grab the ready-to-play build from the [Releases page](https://github.com/justarandomfool/frostfall/releases/latest):
 
 ### Windows 10/11 x64
-- **`frostfall.exe`** — single self-contained file (**1.08 MB** / `1,133,056` bytes).
+- **`frostfall.exe`** — single self-contained executable.
   No installer, no asset files, no VC++ redistributable needed.
-- **`frostfall-v0.3.0-windows-x64.zip`** — the same exe plus this README.
+- **`frostfall-v0.4.0-windows-x64.zip`** — the same exe plus this README.
 
 Double-click `frostfall.exe`, click the window once to capture the mouse, and
 walk. The game hides the empty console window automatically when launched from
@@ -134,7 +138,7 @@ launch **Frostfall** from your menu or run `frostfall`.
 # one-time: make sure the Flathub remote exists so the Freedesktop runtime can be fetched
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 # install the bundle from this release and run it
-flatpak install --user ./frostfall-0.3.0-x86_64.flatpak
+flatpak install --user ./frostfall-0.4.0-x86_64.flatpak
 flatpak run io.github.justarandomfool.Frostfall
 ```
 After the first install, **Frostfall** also appears in your application menu
@@ -144,7 +148,7 @@ Flathub automatically.
 
 **Ubuntu / Debian / Linux Mint (`.deb`)**
 ```bash
-sudo apt install ./frostfall_0.3.0_amd64.deb
+sudo apt install ./frostfall_0.4.0_amd64.deb
 ```
 
 **Fedora / RHEL / Nobara (`.rpm`)**
@@ -152,7 +156,7 @@ sudo apt install ./frostfall_0.3.0_amd64.deb
 # runtime libraries (usually already present on a desktop install)
 sudo dnf install libX11 libXi mesa-libGL alsa-lib
 # install the downloaded package
-sudo dnf install ./frostfall-0.3.0-1.x86_64.rpm
+sudo dnf install ./frostfall-0.4.0-1.x86_64.rpm
 ```
 
 **CachyOS / Arch / Manjaro (`.pkg.tar.zst`)**
@@ -160,7 +164,7 @@ sudo dnf install ./frostfall-0.3.0-1.x86_64.rpm
 # runtime libraries
 sudo pacman -S --needed libx11 libxi mesa alsa-lib
 # install the downloaded package
-sudo pacman -U ./frostfall-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./frostfall-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 **Any distro, no root (portable tarball + `install.sh`)**
@@ -177,8 +181,8 @@ system-wide. The tarball layout is `frostfall`, `install.sh`,
 `frostfall.desktop`, `frostfall.svg`, `README.md`, `LICENSE`. From a clone you
 can also `cargo install --path .`.
 
-**Release files:** `frostfall_0.3.0_amd64.deb`, `frostfall-0.3.0-1.x86_64.rpm`,
-`frostfall-0.3.0-1-x86_64.pkg.tar.zst`, `frostfall-0.3.0-x86_64.flatpak`,
+**Release files:** `frostfall_0.4.0_amd64.deb`, `frostfall-0.4.0-1.x86_64.rpm`,
+`frostfall-0.4.0-1-x86_64.pkg.tar.zst`, `frostfall-0.4.0-x86_64.flatpak`,
 `frostfall-linux-x86_64.tar.gz`.
 
 ### Linux ARM64 (Raspberry Pi 4/5 64-bit, ARM laptops/servers, Asahi Linux)
@@ -254,6 +258,15 @@ change from crunchy snow to crisp ice once you step onto it.
 
 ## Benchmark (60 fps target)
 
+### v0.4.0 comparison
+
+On Intel UHD Graphics at 1280×720, a fixed lake view over six seconds measured
+46.7 FPS in v0.3.0 and 149.2 FPS in v0.4.0. The 1% lows were approximately
+39 and 114 FPS respectively. These are local measurements on Intel UHD
+Graphics. MX330 performance for v0.4.0 remains unmeasured.
+
+### Historical v0.3.0 measurements on MX330
+
 Measured on the target laptop:
 
 - **CPU:** 11th Gen Intel Core i3-1115G4 (2 cores / 4 threads)
@@ -314,12 +327,12 @@ on so you can see the real 60 fps lock.
   density. Near LOD trees use 10-sided smooth-shaded bough whorls (5-7 tiers by
   height) with curved snow caps, jagged drooping rims, dark green needle hems,
   closed watertight undersides, and a 6-sided trunk. Far LOD trees use 8-sided
-  4-tier whorls. Trees are merged into 16 regional meshes and switched by camera
+  4-tier whorls. Trees are merged into 64 regional meshes and switched by camera
   distance. Trunks collide with the player.
 - **Boulders** - noise-displaced icospheres with snow on their upward faces,
   scattered through the forest and along the lakeshore.
 - **Lighting** - low warm sun, cool sky/ground ambient, wrap lighting, snow and
-  ice sparkle, soft 12-tap Vogel-disk PCF shadows from a 4096 x 4096 packed-depth
+  ice sparkle, soft 12-tap Vogel-disk PCF shadows from a 2048 x 2048 packed-depth
   shadow map that follows the player and snaps to texels, plus low-lying
   volumetric valley fog with warm sun shafts.
 - **Sky** - deep blue zenith, rose/lavender horizon fading to amber at the sun,
@@ -344,7 +357,7 @@ on so you can see the real 60 fps lock.
 
 ### Rendering pipeline
 
-1. **Shadow pass** - scene geometry into a 4096 x 4096 RGBA8 render target,
+1. **Shadow pass** - scene geometry into a 2048 x 2048 RGBA8 render target,
    packing depth into four bytes with a white clear.
 2. **Scene pass** - sky sphere (depth test off) and opaque world are drawn into
    an offscreen scene target with its own depth buffer, encoding ray distance in

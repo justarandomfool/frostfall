@@ -1,7 +1,6 @@
 //! Deterministic procedural noise and a tiny RNG. Everything in the world is
 //! derived from these functions and a seed.
 
-pub const TAU: f32 = std::f32::consts::TAU;
 pub const PI: f32 = std::f32::consts::PI;
 
 #[inline]
@@ -95,18 +94,6 @@ pub fn ridged2(x: f32, z: f32, octaves: u32, lacunarity: f32, gain: f32, seed: u
 pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-#[inline]
-pub fn wrap_angle(a: f32) -> f32 {
-    let mut x = a;
-    while x > PI {
-        x -= TAU;
-    }
-    while x < -PI {
-        x += TAU;
-    }
-    x
 }
 
 /// Small deterministic xorshift RNG.

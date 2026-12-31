@@ -1,4 +1,4 @@
-name: Linux build
+name: Build and release
 
 on:
   pull_request:
@@ -156,11 +156,11 @@ jobs:
             frostfall-*.pkg.tar.zst
 
       - name: Attach Linux x64 packages to latest release
-        if: github.ref == 'refs/heads/main'
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=$(gh release view --json tagName --jq .tagName)
+          TAG=${GITHUB_REF_NAME}
           gh release upload "$TAG" frostfall-linux-x86_64.tar.gz frostfall_*_amd64.deb \
             frostfall-*.x86_64.rpm frostfall-*.pkg.tar.zst --clobber
 
@@ -203,11 +203,11 @@ jobs:
             frostfall-linux-aarch64.tar.gz
 
       - name: Attach Linux ARM64 tarball to latest release
-        if: github.ref == 'refs/heads/main'
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=$(gh release view --json tagName --jq .tagName)
+          TAG=${GITHUB_REF_NAME}
           gh release upload "$TAG" frostfall-linux-aarch64.tar.gz --clobber
 
   flatpak:
@@ -261,9 +261,32 @@ jobs:
           path: frostfall-*.flatpak
 
       - name: Attach Flatpak bundle to latest release
-        if: github.ref == 'refs/heads/main'
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=$(gh release view --json tagName --jq .tagName)
+          TAG=${GITHUB_REF_NAME}
           gh release upload "$TAG" frostfall-*.flatpak --clobber
+
+  windows-x64:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build standalone Windows executable
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$env:GITHUB_WORKSPACE=/src --remap-path-prefix=$env:USERPROFILE=/build"
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Content Cargo.toml | Select-String '^version = ' | Select-Object -First 1).Line.Split('"')[1]
+          Compress-Archive -Path target/release/frostfall.exe,README.md -DestinationPath "frostfall-v$version-windows-x64.zip"
+      - name: Attach Windows build to tagged release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = (Get-ChildItem frostfall-v*-windows-x64.zip).FullName
+          gh release upload $env:GITHUB_REF_NAME target/release/frostfall.exe $zip --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
