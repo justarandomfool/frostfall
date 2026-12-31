@@ -2,23 +2,23 @@
 
 [![Rust](https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![macroquad](https://img.shields.io/badge/engine-macroquad%200.4-blue)](https://macroquad.rs/)
-[![Assets](https://img.shields.io/badge/assets-0%20files%20(pure%20code)-brightgreen)](#why-pure-code)
+[![Assets](https://img.shields.io/badge/runtime%20assets-0%20files%20(pure%20code)-brightgreen)](#why-pure-code)
 [![Size](https://img.shields.io/badge/exe%20size-1.08%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
-[![Download](https://img.shields.io/badge/zip%20size-543%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Download](https://img.shields.io/badge/zip%20size-546%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![Made with AI](https://img.shields.io/badge/made%20with-AI-8A2BE2)](#credits--transparency)
 [![Release](https://img.shields.io/github/v/release/justarandomfool/frostfall?label=latest)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6?logo=windows)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20x64%20%7C%20Linux%20ARM64-0078D6?logo=windows)](https://github.com/justarandomfool/frostfall/releases/latest)
 
 A first-person winter walk through a procedurally generated snow forest: a frozen
-lake, tall snow-laden pines, jagged mountain peaks, low-lying volumetric valley
+lake, tall snow-laden pines, jagged alpine peaks, low-lying volumetric valley
 fog, soft blue shadows, a low golden sun, drifting crystal snow and quiet,
 fully synthesised sound.
 
 Built in Rust with [macroquad](https://macroquad.rs). **Every** thing you see and
-hear — terrain, lake, mountains, trees, rocks, sky, snowflakes, shaders, and all
-audio — is generated in pure code at start-up. **There are zero asset files** in
-the repository or the release binary.
+hear — terrain, lake, mountains, trees, rocks, sky, snowflakes, shaders, the
+window icon, and all audio — is generated in pure code at start-up. **There are
+no runtime asset files** in the repository or the release binary.
 
 > **Made with AI:** This game was built using AI coding assistants, directed,
 > playtested, and iterated on interactively for visuals, sound, and performance.
@@ -32,38 +32,71 @@ external shader files exist anywhere in this repo. Everything is computed from a
 single deterministic seed (`20261230` by default — press `R` in-game for a new
 forest, or pass `--seed <N>`):
 
-- **1.08 MB standalone Windows executable** (`1,132,032` bytes, statically linked CRT via `+crt-static`) — **543.4 KB** zipped (`556,437` bytes)
+- **1.08 MB standalone Windows executable** (`1,133,056` bytes, statically linked CRT via `+crt-static`)
 - **Zero external asset folder** — download `frostfall.exe` and double-click
-- **Fast cold start** — the entire world builds in ~0.3 s and synthesises 15 WAV buffers in memory
+- **Fast cold start** — the entire world builds in ~0.1 s and synthesises 15 WAV buffers in memory
+
+The only non-code files are desktop-integration metadata for Linux application
+menus (`packaging/linux/`: a `.desktop` launcher, an SVG icon, and an install
+script). They are not read by the game.
 
 ## Highlights
 
+- **Alpine mountain skyline** — art-directed ridges with snow-capped summits,
+  hanging spurs, domain-warped crags, snow-filled gullies and a warm sunlit pass
+  over the sunset.
 - **Layered snowy pines** — 10-sided smooth-shaded bough whorls with drooping,
   jagged rims, curved snow caps, dark green needle hems, and closed undersides.
 - **Volumetric valley fog** — raymarched low-lying mist hugging the lake and
   clearing, lit by warm sun shafts through the shadow map.
 - **Dynamic 4096×4096 soft shadows** — texel-snapped packed-depth shadow map with
   12-tap Vogel-disk PCF rotated per pixel.
-- **Jagged mountain horizon** — polar ridged-fractal peak ring framing the sunset
-  over a mountain pass.
 - **5,000 crystal snowflakes** — camera-wrapped particles drawn crisp after fog
-  and post-processing, catching warm light near the sun.
+  and post-processing, occluded by trees, terrain and rocks (so flakes never show
+  through geometry) and catching warm light near the sun.
 - **Procedural audio** — seamless wind loop plus randomised crunchy snow and
   crisp ice footsteps synthesised in memory at 44.1 kHz.
-- **Native 1920×1080 HiDPI** — crisp full-HD rendering with `high_dpi: true`
-  (toggle fullscreen anytime with `F11`).
+- **Both Full-HD orientations** — native 1920×1080 landscape and 1080×1920
+  portrait at real physical pixels (`high_dpi: true`), with an adaptive FOV and
+  a HUD that rescales and reflows for tall or narrow windows.
+- **Native desktop feel** — Windows builds carry a procedurally drawn window and
+  taskbar icon and hide the stray console when launched from Explorer; Linux
+  builds ship with an application-menu entry, icon and one-command user install
+  (plus a `.deb` package and an ARM64 build).
 
 ---
 
 ## Changelog
 
-### `v0.2.0` — Current release
+### `v0.3.0` — Current release
+- **New mountain skyline:** replaced the polar noise cones with a hand-tuned
+  ridge skeleton — a near massif, a distant range and snow-plastered spurs and
+  gullies, warped with crags and snow-filled couloirs — for a recognisable
+  alpine silhouette from every direction.
+- **Snow occlusion:** flakes now read the scene's encoded distance and are
+  discarded behind trees, terrain, rocks and the lake instead of showing through.
+- **Column-shaped trees fixed:** removed a double-counted ground height in the
+  pine generator, so every tree is grounded correctly.
+- **`R` now re-rolls the valley hills** as well as the forest (new hill seed per
+  press; the lake and mountain range stay put so you keep your bearings).
+- **Native desktop packaging:** Windows icon (drawn in code) + console
+  auto-hide when double-clicked; Linux `.desktop` launcher, SVG icon,
+  `install.sh`, `.deb` package and an **ARM64** Linux build.
+- **1080×1920 portrait support:** `--size` now sets a real physical-pixel
+  window, FOV widens in portrait so the view is not cropped to a telephoto
+  slice, and the HUD scales with the window and stacks its hints when narrow.
+- **Sound toast timing:** mute/unmute toast now fades in from the end of its
+  window instead of starting abruptly.
+- **Linux mouse-look:** verified the raw X11 mouse path (cursor grab + XInput2
+  `XI_RawMotion` deltas) in the non-Windows cursor module.
+
+### `v0.2.0`
 - **Layered snowy pines:** reworked into 10-sided smooth-shaded bough whorls (5–7 tiers near, 8-sided 4 tiers far) with curved snow caps, jagged drooping rims, dark green needle hems, closed watertight undersides, and zero dotted seams.
 - **Softer nearby shadows:** upgraded from 2048×2048 (3×3 PCF) to a **4096×4096** packed-depth shadow map with 12-tap Vogel-disk PCF rotated per pixel.
 - **Volumetric valley fog:** added a two-fifths-resolution raymarched mist pass hugging the lake and clearing with warm sun shafts through the shadow map.
 - **Better mountains & snowfall:** taller jagged multi-peak silhouettes and **5,000** crystal snowflakes drawn crisp after fog/post.
-- **Native 1920×1080 HiDPI:** default window changed to `1920×1080` with `high_dpi: true` (crisp native pixels instead of DPI-scaled `1280×720`) plus `--fullscreen`.
-- **Size:** `1.08 MB` (`1,132,032` bytes) standalone exe / `543.4 KB` (`556,437` bytes) zipped.
+- **Native 1920×1080 HiDPI:** default window changed to `1920×1080` with `high_dpi: true` plus `--fullscreen`.
+- **Linux support:** X11/XWayland x86_64 build with raw mouse-look and a CI tarball.
 
 ### `v0.1.0` — First playable release *(removed during privacy scrub)*
 - Procedural snow valley, frozen lake, mountains, boulders, and clustered pine forest generated from a single seed with zero asset files.
@@ -77,13 +110,50 @@ forest, or pass `--seed <N>`):
 
 Grab the ready-to-play build from the [Releases page](https://github.com/justarandomfool/frostfall/releases/latest):
 
-- **`frostfall.exe`** - single self-contained Windows 10/11 x64 file (**1.08 MB** / `1,132,032` bytes).
+### Windows 10/11 x64
+- **`frostfall.exe`** — single self-contained file (**1.08 MB** / `1,133,056` bytes).
   No installer, no asset files, no VC++ redistributable needed.
-- **`frostfall-v0.2.0-windows-x64.zip`** - the same exe plus this README (**543.4 KB** / `556,437` bytes).
-- **`frostfall-linux-x86_64.tar.gz`** *(Linux — Ubuntu, Fedora, CachyOS/Arch, etc.)* - native x86_64 binary built against Ubuntu's glibc for broad distro compatibility. Extract and run `./frostfall` (uses X11/XWayland, OpenGL, and ALSA/PipeWire; on Wayland desktops, XWayland works out of the box).
+- **`frostfall-v0.3.0-windows-x64.zip`** — the same exe plus this README.
 
-Unzip (or just download the exe), double-click, click the window once to capture
-the mouse, and walk.
+Double-click `frostfall.exe`, click the window once to capture the mouse, and
+walk. The game hides the empty console window automatically when launched from
+Explorer and shows its own snow-crystal icon in the taskbar and title bar. Run it
+from a terminal (`cmd` / PowerShell) and the console stays attached so you can
+see logs and use `--bench` / `--shot`.
+
+### Linux x86_64 (Ubuntu, Debian, Fedora, Arch, CachyOS, …)
+Requires X11 or XWayland (the default on most desktops), OpenGL, and ALSA/PipeWire.
+
+- **`frostfall_0.3.0_amd64.deb`** — Debian/Ubuntu package. Installs the binary,
+  a menu entry and the icon:
+  ```bash
+  sudo apt install ./frostfall_0.3.0_amd64.deb
+  ```
+  Then launch **Frostfall** from your application menu, or run `frostfall`.
+- **`frostfall-linux-x86_64.tar.gz`** — portable build for any glibc distro.
+  Extract it and either run `./frostfall` directly, or install it into your
+  application menu (no root needed):
+  ```bash
+  mkdir frostfall && tar -xzf frostfall-linux-x86_64.tar.gz -C frostfall
+  cd frostfall
+  ./install.sh                   # installs to ~/.local, adds menu entry + icon
+  ```
+  `./install.sh --uninstall` removes it again; `PREFIX=/usr/local sudo ./install.sh`
+  installs system-wide. From the repo you can also `cargo install --path .`.
+
+### Linux ARM64 (Raspberry Pi 4/5 64-bit, ARM laptops/servers, Asahi Linux)
+- **`frostfall-linux-aarch64.tar.gz`** — same layout as the x86_64 tarball
+  (`frostfall`, `install.sh`, `frostfall.desktop`, `frostfall.svg`, README,
+  LICENSE). Extract and run `./install.sh`, or copy `frostfall` anywhere.
+
+### Linux notes
+- The window uses the X11 backend (works natively on X11 desktops and through
+  XWayland on Wayland desktops).
+- Mouse-look uses XInput2 raw motion while the cursor is grabbed; press `Esc`
+  to release the cursor and click to resume.
+- If your distro is unusual and `./frostfall` reports a missing shared library,
+  install `libx11-6`, `libxi6`, `libgl1`/`mesa-libGL` and `libasound2`/`alsa-lib`
+  (see *Building from source* for the `-dev` packages).
 
 ## Building from source
 
@@ -111,9 +181,10 @@ cd frostfall
 cargo run --release
 ```
 
-The compiled executable lands at `target\release\frostfall.exe`.
+The compiled executable lands at `target\release\frostfall.exe` (Windows) or
+`target/release/frostfall` (Linux).
 
-The release binary is about **1.1 MB** and statically links the C runtime
+The Windows release binary is about **1.1 MB** and statically links the C runtime
 (`.cargo/config.toml` sets `+crt-static`), so it is a single standalone file.
 
 > **Laptop with two GPUs?** On hybrid laptops Windows may start the game on the
@@ -134,7 +205,7 @@ The release binary is about **1.1 MB** and statically links the C runtime
 | `Esc` | Pause and release the mouse; click to continue |
 | `F3` | Toggle FPS counter |
 | `F11` | Toggle fullscreen |
-| `R` | Grow a new forest (new seed) |
+| `R` | Grow a new forest (new seed; also re-rolls the valley hills) |
 
 Walk down the open meadow from the clearing to reach the frozen lake. Footsteps
 change from crunchy snow to crisp ice once you step onto it.
@@ -148,20 +219,20 @@ Measured on the target laptop:
 - **CPU:** 11th Gen Intel Core i3-1115G4 (2 cores / 4 threads)
 - **GPU:** NVIDIA GeForce MX330, 2 GB (OpenGL renderer: `NVIDIA GeForce MX330/PCIe/SSE2`)
 - **OS:** Windows 11
-- **Resolution:** Native HiDPI 1920 x 1080 default (`high_dpi: true`; 1920 x 1050 windowed on a 1080p display at 150% DPI scaling, 1920 x 1080 in fullscreen with `F11` / `--fullscreen`)
+- **Resolution:** Native HiDPI 1920 x 1080 default (`high_dpi: true`; 1920 x 1050 windowed on a 1080p display at 150% DPI scaling, 1920 x 1080 fullscreen with `F11` / `--fullscreen`)
 - **Build:** `cargo build --release` (opt-level 3, fat LTO, panic abort, stripped)
 
 | Scenario | Resolution | Avg FPS | 1% low FPS | Median frame | 99th pct frame | Frames >= 33 ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Forest walk + sound (8 s, fullscreen) | 1920 x 1080 | **55.7** | 49 | 17.89 ms | 20.21 ms | 0 |
-| On the frozen lake, 360-degree panorama (6 s, fullscreen) - **worst view** | 1920 x 1080 | **50.6** | 46 | 19.78 ms | 21.68 ms | 1 |
-| Forest walk + sound (6 s, windowed) | 1920 x 1050 | **55.7** | 47 | 17.92 ms | 21.29 ms | 0 |
-| Spawn 360-degree panorama (6 s, scaled 1280 x 701) | 1280 x 701 | **74.5** | 61 | 13.44 ms | 16.38 ms | 0 |
-| Lake 360-degree panorama (6 s, scaled 1280 x 701) | 1280 x 701 | **71.6** | 60 | 13.97 ms | 16.75 ms | 0 |
+| Forest walk + sound (12 s, fullscreen) | 1920 x 1080 | **55.7** | 48 | 17.84 ms | 20.70 ms | 0 |
+| Spawn 360-degree panorama (11.5 s, fullscreen) | 1920 x 1080 | **53.8** | 47 | 18.49 ms | 21.26 ms | 0 |
+| On the frozen lake, 360-degree panorama (11.5 s, fullscreen) - **worst view** | 1920 x 1080 | **50.1** | 44 | 19.91 ms | 22.81 ms | 1 |
+| Spawn 360-degree panorama (11.5 s, windowed) | 1280 x 720 | **74.6** | 62 | 13.38 ms | 16.01 ms | 0 |
+| Lake 360-degree panorama (11.5 s, windowed) | 1280 x 720 | **71.5** | 60 | 13.98 ms | 16.71 ms | 0 |
 
-The MX330 renders native **1920 x 1080** at ~56 fps walking (~51 fps worst-case
-lake spin) and holds well above 60 fps at 1280 x 701. Faster GPUs lock to 60 fps
-at 1080p easily.
+The MX330 renders native **1920 x 1080** at ~56 fps walking (~50 fps worst-case
+lake spin) and holds well above 60 fps at 1280 x 720. Faster GPUs lock to 60 fps
+at 1080p easily. Portrait 1080 x 1920 has the same pixel count as 1920 x 1080.
 
 Reproduce with `bench.ps1` (or run `target\release\frostfall.exe` with the flags
 shown below):
@@ -170,10 +241,10 @@ shown below):
 powershell -ExecutionPolicy Bypass -File .\bench.ps1
 
 # or individually:
-.\target\release\frostfall.exe --bench 12 --sound
-.\target\release\frostfall.exe --bench 10 --vsync
-.\target\release\frostfall.exe --bench 11.5 --pose "-3,-22,0,1" --spin
-.\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin
+.\target\release\frostfall.exe --bench 12 --sound --fullscreen
+.\target\release\frostfall.exe --bench 10 --vsync --fullscreen
+.\target\release\frostfall.exe --bench 11.5 --pose "-3,-22,0,1" --spin --fullscreen
+.\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin --fullscreen
 ```
 
 `--bench` disables vsync and prints avg / p50 / p95 / p99 / max, ~1% low,
@@ -187,9 +258,14 @@ on so you can see the real 60 fps lock.
 - **Terrain** - a 336 m square rolling snow valley (2 m grid, 4 x 4 chunks) with
   analytic normals, baked vertex ambient occlusion in the concave dips, and
   wind-shaped albedo variation. A bowl is carved out for the frozen lake.
-- **Mountains** - a polar mesh ring reaching 2.7 km with ridged fractal peaks,
-  rock faces on steep or low slopes, snow on gentler ground, and a saddle toward
-  the sun so the low light hangs over a pass.
+  Pressing `R` reseeds the rolling hills (not the lake or mountains).
+- **Mountains** - an art-directed ridge skeleton rather than plain noise: a near
+  massif and a far range crest, each built from overlapping ridge segments with
+  sagging saddles (`(1 - d/w)^q` profiles), plus snow-plastered spurs that run
+  from the crests down to the forest floor. The mesh reaches ~2.9 km; domain
+  warping, ridged crags and gully "teeth" break up the faces, the shader puts
+  rock on steep or low slopes and snow on gentler ground, and the ridge angles
+  leave an open pass toward the low sun.
 - **Frozen lake** - an irregular ellipse of snow-dusted ice with procedural
   cracks, Fresnel sky reflection, warm sun glints and snow drifts around the
   shore. It sits below the bank and is fully walkable; your footsteps become ice
@@ -202,15 +278,16 @@ on so you can see the real 60 fps lock.
   distance. Trunks collide with the player.
 - **Boulders** - noise-displaced icospheres with snow on their upward faces,
   scattered through the forest and along the lakeshore.
-- **Lighting** - low warm sun, cool sky/ground ambient, wrap lighting,
-  snow and ice sparkle, soft 12-tap Vogel-disk PCF shadows from a 4096 x 4096
-  packed-depth shadow map that follows the player and snaps to texels, plus
-  low-lying volumetric valley fog with warm sun shafts.
+- **Lighting** - low warm sun, cool sky/ground ambient, wrap lighting, snow and
+  ice sparkle, soft 12-tap Vogel-disk PCF shadows from a 4096 x 4096 packed-depth
+  shadow map that follows the player and snaps to texels, plus low-lying
+  volumetric valley fog with warm sun shafts.
 - **Sky** - deep blue zenith, rose/lavender horizon fading to amber at the sun,
   sun disc and halo, slow procedural cirrus.
 - **Snow** - 5000 camera-wrapped flakes simulated on the CPU as camera-facing
   soft crystal particles drawn after fog/post that catch warm light toward the
-  sun.
+  sun. Each flake is depth-tested against the opaque scene, so snow behind a
+  tree, rock or ridge disappears instead of ghosting through it.
 - **Post** - compact FXAA-style edge blend, cool-shadow / warm-highlight split
   tone, a touch of contrast and saturation, vignette and fine grain after ACES
   tone mapping.
@@ -236,7 +313,12 @@ on so you can see the real 60 fps lock.
    mist layer with shadow-map lookups for sun shafts.
 4. **Post pass** - fullscreen triangle pair composites the fog buffer with a
    tent filter, applies final grading to the backbuffer, then renders falling
-   snowflakes and the 2D HUD on top.
+   snowflakes (discarding flakes whose distance is behind the opaque scene) and
+   the 2D HUD on top.
+
+The HUD is laid out for a 1280 x 700 logical reference and scaled by the short
+edge of the window; in square or portrait windows the vertical FOV widens (up to
+90 degrees) to keep at least a 70-degree horizontal view.
 
 ### Command line (development / benchmarks)
 
@@ -248,7 +330,7 @@ frostfall.exe [options]
 --pose x,z,yaw_deg,pitch_deg   place the camera (used by --shot and --bench)
 --seed <N>               world seed (default 20261230)
 --time <seconds>         offset for procedural animation time
---size <WxH>             request a window size
+--size <WxH>             physical-pixel window size (e.g. 1920x1080, 1080x1920)
 --fullscreen             start in fullscreen mode
 --novsync                disable vsync in normal play
 --nohud                  hide the HUD
@@ -263,8 +345,15 @@ Examples:
 ```powershell
 .\target\release\frostfall.exe --shot hero.png --frames 10
 .\target\release\frostfall.exe --shot lake.png --pose "-4,-24,-28,-4"
+.\target\release\frostfall.exe --shot portrait.png --size 540x960
+.\target\release\frostfall.exe --shot fullhd.png --fullscreen
 .\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin
 ```
+
+`--size` is interpreted in physical pixels and is applied when the window is
+created (no DPI-scaled resize). A 1080 x 1920 window needs a display that can
+fit it or `--fullscreen` on a portrait monitor; `--fullscreen --shot` captures
+the real fullscreen framebuffer (e.g. 1920 x 1080 on a 1080p display).
 
 Set `FF_DEBUG=1` to print peak/RMS/loop-seam statistics for the synthesised audio.
 
@@ -273,15 +362,17 @@ Set `FF_DEBUG=1` to print peak/RMS/loop-seam statistics for the synthesised audi
 ## Project layout
 
 ```
-.cargo/config.toml  static C runtime for a standalone release exe
-Cargo.toml        macroquad (audio feature), windows-sys (mouse recentring), release profile
-bench.ps1         release build + the four benchmark runs
-src/main.rs       window config, CLI, renderer, player, movement, HUD, main loop
-src/world.rs      terrain, lake, mountains, trees/LOD, rocks, collisions, spawn
-src/shaders.rs    all GLSL (world, shadow, sky, snow, fog, post) embedded as Rust strings
-src/snow.rs       falling-snow particle system
-src/audio.rs      WAV synthesis and playback (wind, snow steps, ice steps)
-src/noise.rs      CPU value/fractal/ridged noise and a small deterministic RNG
+.cargo/config.toml          static C runtime for a standalone release exe (Windows)
+Cargo.toml                  macroquad (audio feature), windows-sys (native desktop helpers)
+bench.ps1                   release build + the four benchmark runs
+src/main.rs                 window config, CLI, renderer, player, HUD, desktop glue, main loop
+src/world.rs                terrain, lake, ridge-skeleton mountains, trees/LOD, rocks, collisions
+src/shaders.rs              all GLSL (world, shadow, sky, snow, fog, post) embedded as Rust strings
+src/snow.rs                 falling-snow particle system
+src/audio.rs                WAV synthesis and playback (wind, snow steps, ice steps)
+src/noise.rs                CPU value/fractal/ridged noise and a small deterministic RNG
+packaging/linux/            frostfall.desktop, frostfall.svg, install.sh (menu entry + user install)
+.github/workflows/          Linux x64 (.tar.gz + .deb) and Linux ARM64 builds, attached to releases
 ```
 
 The only runtime dependencies are the Rust standard library and the crates
@@ -294,8 +385,8 @@ listed in `Cargo.toml`. `Cargo.lock` is committed for reproducible builds.
 - **Made with AI:** Built collaboratively with AI coding assistants (code
   generation, procedural shaders, audio synthesis, and benchmarking), guided by
   human direction, visual feedback, and playtesting.
-- **No external assets:** 100% of the geometry, shaders, textures, and audio are
-  generated by code in this repository at runtime.
+- **No external assets:** 100% of the geometry, shaders, textures, icons and
+  audio are generated by code in this repository.
 - **Engine:** [macroquad](https://macroquad.rs) (`0.4.16`) on Rust (2024 edition).
 
 ## License

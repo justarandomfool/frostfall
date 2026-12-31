@@ -3,8 +3,13 @@
 
 use macroquad::prelude::*;
 use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::noise::*;
+
+/// Distinguishes the rolling valley-floor hills between regenerated forests.
+/// 0 keeps the default hills; the lake and mountain ring are unaffected.
+static HILL_SEED: AtomicU32 = AtomicU32::new(0);
 
 /// Direction *towards* the sun (not normalised on purpose: helper normalises).
 pub const SUN_RAW: Vec3 = Vec3::new(0.345, 0.180, -0.920);
@@ -64,83 +69,550 @@ pub fn lake_e(x: f32, z: f32) -> f32 {
 
 /// Rolling snow valley floor, before the lake is carved and the mountains rise.
 pub fn base_height(x: f32, z: f32) -> f32 {
-    let big = fbm2(x * 0.011 + 13.1, z * 0.011 + 4.7, 4, 2.0, 0.5, 11);
-    let med = fbm2(x * 0.042 + 3.0, z * 0.042 + 9.0, 3, 2.0, 0.5, 23);
+    let s = HILL_SEED.load(Relaxed);
+    let big = fbm2(
+        x * 0.011 + 13.1,
+        z * 0.011 + 4.7,
+        4,
+        2.0,
+        0.5,
+        11u32.wrapping_add(s),
+    );
+    let med = fbm2(
+        x * 0.042 + 3.0,
+        z * 0.042 + 9.0,
+        3,
+        2.0,
+        0.5,
+        23u32.wrapping_add(s),
+    );
     let mut h = big * 4.0 + med * 0.75;
     let r = (x * x + z * z).sqrt();
     h += smoothstep(94.0, 215.0, r) * 7.5;
     h
 }
 
-/// The distant mountain wall. A saddle is left open toward the sun so the low
-/// sun can hang just above a snowy pass.
-///
-/// The range is built from domain-warped ridged noise (broad ridges, crags and
-/// fine crest teeth) with a near wall and a higher far wall. A handful of
-/// broad massifs, placed relative to the sun's azimuth, keep a dramatic skyline
-/// all the way around while the pass at the sun stays open.
-fn mountains(x: f32, z: f32, r: f32) -> f32 {
-    let a = x.atan2(-z);
-    let sun_az = SUN_RAW.x.atan2(-SUN_RAW.z);
-    let da = wrap_angle(a - sun_az);
-    let saddle = 1.0 - 0.76 * (-(da * da) / (0.27 * 0.27)).exp();
+/// One piece of the mountain ridge skeleton: a crest or spur running between
+/// two ground points, with its height and half-width at each end. Height falls
+/// off smoothly across the ridge (sharp along the crest, flattening into the
+/// valley); ridges blend by maximum, so overlapping pieces meet in cols,
+/// forked summits and V-shaped bowls instead of reading as separate cones.
+struct Ridge {
+    ax: f32,
+    az: f32,
+    ex: f32,
+    ez: f32,
+    inv_len2: f32,
+    ha: f32,
+    hb: f32,
+    wa: f32,
+    wb: f32,
+    q: f32,
+    sag: f32,
+}
 
-    // Domain warp bends the ridges so they do not read as concentric rings.
-    let wx = x + 120.0 * value_noise2(x * 0.00095 + 3.1, z * 0.00095 - 1.7, 401);
-    let wz = z + 120.0 * value_noise2(x * 0.00095 - 4.3, z * 0.00095 + 8.1, 409);
-    let r1 = ridged2(wx * 0.00145 + 7.3, wz * 0.00145 - 2.1, 4, 2.07, 0.52, 101);
-    let r2 = ridged2(wx * 0.0048 - 3.7, wz * 0.0048 + 8.2, 3, 2.12, 0.5, 211);
-    let r3 = ridged2(x * 0.0125 + 2.0, z * 0.0125 - 6.0, 2, 2.2, 0.5, 251);
-    let shape = (r1 * 0.64 + r2 * 0.27 + r3 * 0.09)
-        .clamp(0.0, 1.0)
-        .powf(1.5);
-
-    let prof = (0.84
-        + 0.15 * (a * 3.0 + 0.7).sin()
-        + 0.10 * (a * 5.0 - 1.1).sin()
-        + 0.08 * (a * 8.0 + 2.3).sin())
-    .clamp(0.55, 1.15);
-
-    let massifs: [(f32, f32, f32, f32, f32); 12] = [
-        (-1.30, 0.20, 900.0, 330.0, 70.0),
-        (-0.98, 0.22, 830.0, 330.0, 150.0),
-        (-0.68, 0.16, 720.0, 270.0, 80.0),
-        (-0.42, 0.16, 780.0, 290.0, 105.0),
-        (-0.16, 0.13, 900.0, 300.0, 35.0),
-        (0.36, 0.20, 880.0, 340.0, 120.0),
-        (0.80, 0.22, 920.0, 350.0, 110.0),
-        (1.55, 0.28, 920.0, 360.0, 105.0),
-        (2.25, 0.28, 900.0, 350.0, 100.0),
-        (2.95, 0.26, 850.0, 330.0, 120.0),
-        (-1.85, 0.28, 920.0, 360.0, 115.0),
-        (-2.55, 0.30, 900.0, 350.0, 100.0),
-    ];
-    let mut peaks = 0.0f32;
-    for &(off, w, rc, wr, h) in massifs.iter() {
-        let d = wrap_angle(a - (sun_az + off));
-        let ang = (-(d * d) / (w * w)).exp();
-        let rad = (-((r - rc) / wr).powi(2)).exp();
-        peaks += h * ang * rad;
+impl Ridge {
+    #[allow(clippy::too_many_arguments)]
+    fn between(
+        a: (f32, f32),
+        b: (f32, f32),
+        ha: f32,
+        hb: f32,
+        wa: f32,
+        wb: f32,
+        q: f32,
+        sag: f32,
+    ) -> Self {
+        let (ax, az) = polar(a.0, a.1);
+        let (bx, bz) = polar(b.0, b.1);
+        let ex = bx - ax;
+        let ez = bz - az;
+        let len2 = (ex * ex + ez * ez).max(1e-3);
+        Self {
+            ax,
+            az,
+            ex,
+            ez,
+            inv_len2: 1.0 / len2,
+            ha,
+            hb,
+            wa,
+            wb,
+            q,
+            sag,
+        }
     }
-    let crag = 0.45 + 0.55 * ((r1 * 0.5 + r2 * 0.5) * 1.55).clamp(0.0, 1.0);
-    peaks *= crag;
 
-    // Near wall: climbs steeply out of the valley, then rolls back to a high
-    // shelf before the far wall takes over.
-    let rise_near = smoothstep(136.0, 560.0, r);
-    let fall_near = 1.0 - 0.34 * smoothstep(820.0, 1320.0, r);
-    let near = rise_near * fall_near * saddle * prof * shape * 620.0;
+    #[inline]
+    fn eval(&self, x: f32, z: f32) -> f32 {
+        let px = x - self.ax;
+        let pz = z - self.az;
+        let t = ((px * self.ex + pz * self.ez) * self.inv_len2).clamp(0.0, 1.0);
+        let dx = px - self.ex * t;
+        let dz = pz - self.ez * t;
+        let w = self.wa + (self.wb - self.wa) * t;
+        let d2 = dx * dx + dz * dz;
+        if d2 >= w * w {
+            return 0.0;
+        }
+        let hr = self.ha + (self.hb - self.ha) * t - self.sag * (PI * t).sin();
+        if hr <= 0.0 {
+            return 0.0;
+        }
+        hr * (1.0 - d2.sqrt() / w).powf(self.q)
+    }
+}
 
-    // Far wall: broad, high and hazy, with a lower notch behind the sun pass.
-    let far1 = ridged2(wx * 0.00070 + 1.3, wz * 0.00070 + 5.5, 4, 2.0, 0.5, 307);
-    let far2 = ridged2(x * 0.0029 - 9.0, z * 0.0029 + 4.0, 3, 2.12, 0.5, 331);
-    let fshape = (far1 * 0.68 + far2 * 0.32).clamp(0.0, 1.0).powf(1.35);
-    let fprof =
-        (0.84 + 0.16 * (a * 2.0 + 0.4).sin() + 0.10 * (a * 4.0 - 2.0).sin()).clamp(0.55, 1.15);
-    let rise_far = smoothstep(880.0, 2350.0, r);
-    let far = rise_far * (0.42 + 0.58 * saddle) * fprof * fshape * 980.0;
+/// Azimuth (degrees: 0 = -Z, positive toward +X) and radius to XZ.
+fn polar(deg: f32, r: f32) -> (f32, f32) {
+    let a = deg.to_radians();
+    (r * a.sin(), -r * a.cos())
+}
 
-    near + far + peaks * rise_near
+#[derive(Clone, Copy)]
+struct CrestNode {
+    deg: f32,
+    r: f32,
+    h: f32,
+    w: f32,
+}
+
+/// Build the full ridge skeleton once: a near chain of rocky horns and broad
+/// cols framing the valley, a taller hazy chain behind it, and sharp spurs
+/// (aretes) forking off the near summits down toward the forest.
+fn ridge_skeleton() -> &'static [Ridge] {
+    use std::sync::OnceLock;
+    static SKELETON: OnceLock<Vec<Ridge>> = OnceLock::new();
+    SKELETON.get_or_init(|| {
+        // Near crest (deg, radius, height, half-width). The sun pass sits
+        // between 10 and 48 degrees and is left open.
+        let near: [CrestNode; 25] = [
+            CrestNode {
+                deg: 48.0,
+                r: 830.0,
+                h: 165.0,
+                w: 250.0,
+            },
+            CrestNode {
+                deg: 58.0,
+                r: 715.0,
+                h: 315.0,
+                w: 185.0,
+            },
+            CrestNode {
+                deg: 68.0,
+                r: 765.0,
+                h: 230.0,
+                w: 250.0,
+            },
+            CrestNode {
+                deg: 82.0,
+                r: 735.0,
+                h: 305.0,
+                w: 190.0,
+            },
+            CrestNode {
+                deg: 96.0,
+                r: 785.0,
+                h: 215.0,
+                w: 250.0,
+            },
+            CrestNode {
+                deg: 110.0,
+                r: 755.0,
+                h: 285.0,
+                w: 195.0,
+            },
+            CrestNode {
+                deg: 128.0,
+                r: 805.0,
+                h: 205.0,
+                w: 255.0,
+            },
+            CrestNode {
+                deg: 144.0,
+                r: 775.0,
+                h: 280.0,
+                w: 195.0,
+            },
+            CrestNode {
+                deg: 160.0,
+                r: 825.0,
+                h: 195.0,
+                w: 255.0,
+            },
+            CrestNode {
+                deg: 174.0,
+                r: 765.0,
+                h: 295.0,
+                w: 185.0,
+            },
+            CrestNode {
+                deg: 190.0,
+                r: 795.0,
+                h: 225.0,
+                w: 250.0,
+            },
+            CrestNode {
+                deg: 208.0,
+                r: 775.0,
+                h: 275.0,
+                w: 200.0,
+            },
+            CrestNode {
+                deg: 226.0,
+                r: 835.0,
+                h: 185.0,
+                w: 255.0,
+            },
+            CrestNode {
+                deg: 242.0,
+                r: 755.0,
+                h: 285.0,
+                w: 190.0,
+            },
+            CrestNode {
+                deg: 256.0,
+                r: 805.0,
+                h: 205.0,
+                w: 250.0,
+            },
+            CrestNode {
+                deg: 270.0,
+                r: 725.0,
+                h: 295.0,
+                w: 185.0,
+            },
+            CrestNode {
+                deg: 284.0,
+                r: 785.0,
+                h: 195.0,
+                w: 250.0,
+            },
+            CrestNode {
+                deg: 298.0,
+                r: 735.0,
+                h: 275.0,
+                w: 195.0,
+            },
+            CrestNode {
+                deg: 310.0,
+                r: 775.0,
+                h: 180.0,
+                w: 250.0,
+            },
+            CrestNode {
+                deg: 322.0,
+                r: 675.0,
+                h: 325.0,
+                w: 180.0,
+            },
+            CrestNode {
+                deg: 330.0,
+                r: 715.0,
+                h: 270.0,
+                w: 195.0,
+            },
+            CrestNode {
+                deg: 341.0,
+                r: 755.0,
+                h: 185.0,
+                w: 250.0,
+            },
+            CrestNode {
+                deg: 352.0,
+                r: 685.0,
+                h: 300.0,
+                w: 180.0,
+            },
+            CrestNode {
+                deg: 361.0,
+                r: 725.0,
+                h: 230.0,
+                w: 230.0,
+            },
+            CrestNode {
+                deg: 370.0,
+                r: 815.0,
+                h: 150.0,
+                w: 235.0,
+            },
+        ];
+        // Far crest: taller, broader massifs that show above the near cols and
+        // through the sun pass. The chain closes on itself around the back.
+        let far: [CrestNode; 28] = [
+            CrestNode {
+                deg: 18.0,
+                r: 2250.0,
+                h: 190.0,
+                w: 520.0,
+            },
+            CrestNode {
+                deg: 30.0,
+                r: 2140.0,
+                h: 245.0,
+                w: 540.0,
+            },
+            CrestNode {
+                deg: 42.0,
+                r: 1960.0,
+                h: 380.0,
+                w: 580.0,
+            },
+            CrestNode {
+                deg: 54.0,
+                r: 1830.0,
+                h: 555.0,
+                w: 470.0,
+            },
+            CrestNode {
+                deg: 66.0,
+                r: 1900.0,
+                h: 465.0,
+                w: 540.0,
+            },
+            CrestNode {
+                deg: 78.0,
+                r: 1850.0,
+                h: 590.0,
+                w: 480.0,
+            },
+            CrestNode {
+                deg: 92.0,
+                r: 1980.0,
+                h: 435.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 106.0,
+                r: 1860.0,
+                h: 560.0,
+                w: 480.0,
+            },
+            CrestNode {
+                deg: 120.0,
+                r: 1960.0,
+                h: 445.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 136.0,
+                r: 1860.0,
+                h: 580.0,
+                w: 480.0,
+            },
+            CrestNode {
+                deg: 152.0,
+                r: 2000.0,
+                h: 465.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 168.0,
+                r: 1880.0,
+                h: 550.0,
+                w: 490.0,
+            },
+            CrestNode {
+                deg: 184.0,
+                r: 1960.0,
+                h: 475.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 200.0,
+                r: 1870.0,
+                h: 575.0,
+                w: 480.0,
+            },
+            CrestNode {
+                deg: 216.0,
+                r: 1980.0,
+                h: 455.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 232.0,
+                r: 1880.0,
+                h: 565.0,
+                w: 490.0,
+            },
+            CrestNode {
+                deg: 250.0,
+                r: 1960.0,
+                h: 440.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 266.0,
+                r: 1850.0,
+                h: 580.0,
+                w: 480.0,
+            },
+            CrestNode {
+                deg: 282.0,
+                r: 1900.0,
+                h: 530.0,
+                w: 510.0,
+            },
+            CrestNode {
+                deg: 298.0,
+                r: 1830.0,
+                h: 610.0,
+                w: 450.0,
+            },
+            CrestNode {
+                deg: 314.0,
+                r: 1930.0,
+                h: 510.0,
+                w: 540.0,
+            },
+            CrestNode {
+                deg: 328.0,
+                r: 1850.0,
+                h: 595.0,
+                w: 465.0,
+            },
+            CrestNode {
+                deg: 340.0,
+                r: 1960.0,
+                h: 440.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 350.0,
+                r: 1900.0,
+                h: 570.0,
+                w: 470.0,
+            },
+            CrestNode {
+                deg: 358.0,
+                r: 2010.0,
+                h: 425.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 366.0,
+                r: 2110.0,
+                h: 320.0,
+                w: 560.0,
+            },
+            CrestNode {
+                deg: 372.0,
+                r: 2200.0,
+                h: 225.0,
+                w: 540.0,
+            },
+            CrestNode {
+                deg: 378.0,
+                r: 2250.0,
+                h: 190.0,
+                w: 520.0,
+            },
+        ];
+        let mut out: Vec<Ridge> = Vec::with_capacity(100);
+        fn add_chain(out: &mut Vec<Ridge>, nodes: &[CrestNode], q: f32) {
+            for pair in nodes.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let sag = (0.085 * a.h.min(b.h)).min(28.0);
+                out.push(Ridge::between(
+                    (a.deg, a.r),
+                    (b.deg, b.r),
+                    a.h,
+                    b.h,
+                    a.w,
+                    b.w,
+                    q,
+                    sag,
+                ));
+            }
+        }
+        add_chain(&mut out, &near, 1.36);
+        let near_count = out.len();
+        add_chain(&mut out, &far, 1.24);
+
+        // Spurs forking off the near crest down toward the valley. Their tops
+        // are welded to the crest height so they read as one continuous wall.
+        let spurs: [(f32, f32, f32, f32, f32); 26] = [
+            (58.0, 715.0, 50.0, 470.0, 170.0),
+            (58.0, 715.0, 67.0, 490.0, 160.0),
+            (82.0, 735.0, 74.0, 490.0, 160.0),
+            (82.0, 735.0, 91.0, 500.0, 160.0),
+            (110.0, 755.0, 102.0, 505.0, 165.0),
+            (110.0, 755.0, 119.0, 520.0, 165.0),
+            (144.0, 775.0, 136.0, 525.0, 170.0),
+            (144.0, 775.0, 153.0, 540.0, 170.0),
+            (174.0, 765.0, 166.0, 520.0, 170.0),
+            (174.0, 765.0, 183.0, 535.0, 170.0),
+            (208.0, 775.0, 200.0, 525.0, 165.0),
+            (208.0, 775.0, 217.0, 540.0, 165.0),
+            (242.0, 755.0, 234.0, 510.0, 165.0),
+            (242.0, 755.0, 251.0, 525.0, 165.0),
+            (270.0, 725.0, 262.0, 490.0, 165.0),
+            (270.0, 725.0, 279.0, 505.0, 165.0),
+            (298.0, 735.0, 290.0, 495.0, 160.0),
+            (298.0, 735.0, 306.0, 510.0, 160.0),
+            (322.0, 675.0, 314.0, 450.0, 165.0),
+            (322.0, 675.0, 331.0, 470.0, 165.0),
+            (330.0, 715.0, 338.0, 490.0, 155.0),
+            (352.0, 685.0, 344.0, 460.0, 165.0),
+            (352.0, 685.0, 360.0, 470.0, 160.0),
+            (361.0, 725.0, 369.0, 510.0, 155.0),
+            (48.0, 830.0, 41.0, 560.0, 150.0),
+            (370.0, 815.0, 377.0, 560.0, 150.0),
+        ];
+        for &(at, rt, ab, rb, wb) in spurs.iter() {
+            let (tx, tz) = polar(at, rt);
+            let mut crest = 0.0f32;
+            for rd in &out[..near_count] {
+                let v = rd.eval(tx, tz);
+                if v > crest {
+                    crest = v;
+                }
+            }
+            let ha = crest * 0.97;
+            let wt = 70.0 + 0.34 * ha;
+            out.push(Ridge::between(
+                (at, rt),
+                (ab, rb),
+                ha,
+                0.0,
+                wt,
+                wb,
+                1.24,
+                0.0,
+            ));
+        }
+        out
+    })
+}
+
+/// The distant mountain ring. A saddle is left open toward the sun so the low
+/// sun can hang in the pass, and the range is built from a ridge skeleton
+/// (crests + forked spurs) warped and broken up with ridged noise.
+fn mountains(x: f32, z: f32, r: f32) -> f32 {
+    if !(250.0..=3000.0).contains(&r) {
+        return 0.0;
+    }
+    // Gentle domain warp bends crests and spurs so nothing reads as a ring.
+    let wx = x + 38.0 * value_noise2(x * 0.0031 + 1.7, z * 0.0031 - 4.2, 401);
+    let wz = z + 38.0 * value_noise2(x * 0.0031 - 6.3, z * 0.0031 + 2.9, 409);
+    let mut m = 0.0f32;
+    for rd in ridge_skeleton() {
+        let v = rd.eval(wx, wz);
+        if v > m {
+            m = v;
+        }
+    }
+    if m > 0.0 {
+        // Crags and small teeth roughen the faces and saw the skyline; they
+        // fade out toward the valley floor so the snow aprons stay smooth.
+        let crag = ridged2(wx * 0.0058 - 3.7, wz * 0.0058 + 8.2, 3, 2.12, 0.5, 211);
+        let teeth = ridged2(x * 0.0165 + 2.0, z * 0.0165 - 6.0, 2, 2.2, 0.5, 251);
+        let rough = (crag - 0.5) * 0.24 + (teeth - 0.5) * 0.10;
+        m *= 1.0 + rough * smoothstep(25.0, 150.0, m);
+    }
+    m
 }
 
 /// Full terrain height (valley, lake basin, mountains).
@@ -307,7 +779,7 @@ fn build_mountains(seed_shift: f32) -> Mesh {
     const RINGS: usize = 112;
     const SEGS: usize = 288;
     const R0: f32 = 138.0;
-    const R1: f32 = 2750.0;
+    const R1: f32 = 2920.0;
     const NV: usize = (RINGS + 1) * SEGS;
     let mut pts = vec![Vec3::ZERO; NV];
     for i in 0..=RINGS {
@@ -809,7 +1281,7 @@ fn build_tree(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
         }
         let apex_id = tb.vert(
             TV {
-                p: vec3(origin.x, origin.y + apex_y, origin.z),
+                p: vec3(origin.x, apex_y, origin.z),
                 n: Vec3::Y,
                 c: leaf,
                 uv: vec2(1.0, 0.80),
@@ -860,7 +1332,7 @@ fn build_tree(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
         // Outer ring shares the exact needle-tip positions of the hem, so the
         // two join watertight with no slit to peek through, and there is no
         // coincident surface that could z-fight into dotted seams.
-        let y_c = origin.y + rim_y + th * 0.07;
+        let y_c = rim_y + th * 0.07;
         let center_id = tb.vert(
             TV {
                 p: vec3(origin.x, y_c, origin.z),
@@ -1227,6 +1699,7 @@ fn build_rocks(seed: u32, tree_density_ok: &dyn Fn(f32, f32) -> bool) -> (Mesh, 
 
 impl World {
     pub fn build(seed: u32) -> World {
+        HILL_SEED.store(seed ^ 20_261_230, Relaxed);
         let shift = (seed % 97) as f32 * 3.17 - 150.0;
         let terrain = build_terrain(shift);
         let mountains = build_mountains(shift * 0.18);

@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  linux:
+  linux-x64:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,29 +25,110 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build release binary
+      - name: Build release binary and desktop tarball
         env:
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/src --remap-path-prefix=${{ env.HOME }}=/build"
         run: |
           cargo build --release --locked
+          strip -s target/release/frostfall || true
           ls -lh target/release/frostfall
           mkdir -p dist
           cp target/release/frostfall README.md LICENSE dist/
-          tar -czf frostfall-linux-x86_64.tar.gz -C dist frostfall README.md LICENSE
+          cp packaging/linux/frostfall.desktop packaging/linux/frostfall.svg packaging/linux/install.sh dist/
+          chmod +x dist/frostfall dist/install.sh
+          tar -czf frostfall-linux-x86_64.tar.gz -C dist \
+            frostfall README.md LICENSE frostfall.desktop frostfall.svg install.sh
           ls -lh frostfall-linux-x86_64.tar.gz
 
-      - name: Upload Linux build artifact
+      - name: Build .deb package
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          PKG=debroot
+          mkdir -p "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" \
+            "$PKG/usr/share/icons/hicolor/scalable/apps" "$PKG/usr/share/doc/frostfall"
+          install -m 755 target/release/frostfall "$PKG/usr/bin/frostfall"
+          install -m 644 packaging/linux/frostfall.desktop "$PKG/usr/share/applications/frostfall.desktop"
+          install -m 644 packaging/linux/frostfall.svg "$PKG/usr/share/icons/hicolor/scalable/apps/frostfall.svg"
+          install -m 644 README.md LICENSE "$PKG/usr/share/doc/frostfall/"
+          SIZE=$(du -sk "$PKG/usr" | cut -f1)
+          cat > "$PKG/DEBIAN/control" <<EOF
+          Package: frostfall
+          Version: $VERSION
+          Section: games
+          Priority: optional
+          Architecture: amd64
+          Installed-Size: $SIZE
+          Depends: libc6 (>= 2.38), libx11-6, libxi6, libgl1, libasound2t64 | libasound2
+          Maintainer: justarandomfool <139973150+justarandomfool@users.noreply.github.com>
+          Homepage: https://github.com/justarandomfool/frostfall
+          Description: A procedural first-person winter walk
+           Explore a snow-covered pine forest, a frozen lake and jagged alpine
+           peaks. Every visual and sound is generated from code at start-up, so
+           there are no asset files.
+          EOF
+          dpkg-deb --build --root-owner-group "$PKG" "frostfall_${VERSION}_amd64.deb"
+          dpkg-deb --info "frostfall_${VERSION}_amd64.deb"
+          dpkg-deb --contents "frostfall_${VERSION}_amd64.deb"
+
+      - name: Upload Linux x64 build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: frostfall-linux-x86_64
           path: |
             target/release/frostfall
             frostfall-linux-x86_64.tar.gz
+            frostfall_*_amd64.deb
 
-      - name: Attach Linux tarball to latest release
+      - name: Attach Linux x64 packages to latest release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG=$(gh release view --json tagName --jq .tagName)
-          gh release upload "$TAG" frostfall-linux-x86_64.tar.gz --clobber
+          gh release upload "$TAG" frostfall-linux-x86_64.tar.gz frostfall_*_amd64.deb --clobber
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary and desktop tarball
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/src --remap-path-prefix=${{ env.HOME }}=/build"
+        run: |
+          cargo build --release --locked
+          strip -s target/release/frostfall || true
+          ls -lh target/release/frostfall
+          file target/release/frostfall
+          mkdir -p dist
+          cp target/release/frostfall README.md LICENSE dist/
+          cp packaging/linux/frostfall.desktop packaging/linux/frostfall.svg packaging/linux/install.sh dist/
+          chmod +x dist/frostfall dist/install.sh
+          tar -czf frostfall-linux-aarch64.tar.gz -C dist \
+            frostfall README.md LICENSE frostfall.desktop frostfall.svg install.sh
+          ls -lh frostfall-linux-aarch64.tar.gz
+
+      - name: Upload Linux ARM64 build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: frostfall-linux-aarch64
+          path: |
+            target/release/frostfall
+            frostfall-linux-aarch64.tar.gz
+
+      - name: Attach Linux ARM64 tarball to latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release view --json tagName --jq .tagName)
+          gh release upload "$TAG" frostfall-linux-aarch64.tar.gz --clobber

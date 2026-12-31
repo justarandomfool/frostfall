@@ -215,6 +215,133 @@ mod winmouse {
     }
 }
 
+/// Native desktop integration (Windows): hide the auto-created console when the
+/// exe is double-clicked and give the window a procedural icon.
+#[cfg(windows)]
+mod windesk {
+    use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+    use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateIconIndirect, ICONINFO, SW_HIDE, SendMessageW, ShowWindow, WM_SETICON,
+    };
+
+    /// A console-subsystem exe started from Explorer gets a fresh console of its
+    /// own. Hide it when we are the only process attached so only the game window
+    /// shows; keep it when launched from an existing terminal (bench / shot logs).
+    pub fn hide_owned_console() {
+        unsafe {
+            let mut pids = [0u32; 4];
+            let n = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+            if n == 1 {
+                let hwnd = GetConsoleWindow();
+                if !hwnd.is_null() {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+        }
+    }
+
+    /// Renders the icon into a 32-bit bottom-up BGRA DIB with straight alpha.
+    fn icon_dib(size: i32) -> Vec<u8> {
+        let n = size as f32;
+        let mut px = vec![0u8; (size * size * 4) as usize];
+        let arm_dirs: Vec<(f32, f32)> = (0..6)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::PI / 3.0 - std::f32::consts::FRAC_PI_2;
+                (a.cos(), a.sin())
+            })
+            .collect();
+        for y in 0..size {
+            for x in 0..size {
+                // y-down normalised coordinates, -1..1
+                let fx = (x as f32 + 0.5) / n * 2.0 - 1.0;
+                let fy = (y as f32 + 0.5) / n * 2.0 - 1.0;
+                let r = (fx * fx + fy * fy).sqrt();
+                // Rounded-square silhouette (superellipse) so it reads as an app tile.
+                let sq = (fx.abs().powi(4) + fy.abs().powi(4)).powf(0.25);
+                let alpha = ((0.90 - sq) * n * 0.5).clamp(0.0, 1.0);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                // deep-night blue at the top to dusky mauve at the bottom
+                let t = (fy * 0.5 + 0.5).clamp(0.0, 1.0);
+                let mut c = [0.11 + 0.23 * t, 0.14 + 0.13 * t, 0.34 + 0.20 * t];
+                // low warm sun glow, lower right (in y-down space)
+                let ds = ((fx - 0.40).powi(2) + (fy - 0.36).powi(2)).sqrt();
+                let sun = (1.0 - ds / 0.62).clamp(0.0, 1.0);
+                let sun = sun * sun;
+                c[0] += 0.95 * sun;
+                c[1] += 0.55 * sun;
+                c[2] += 0.22 * sun;
+
+                // six-armed snow crystal with two pairs of side twigs per arm
+                let mut crystal = 0.0f32;
+                for (dx, dy) in &arm_dirs {
+                    let along = fx * dx + fy * dy;
+                    let perp = (-fx * dy + fy * dx).abs();
+                    if along > 0.02 && along < 0.82 {
+                        let thick = 0.050 * (1.0 - 0.45 * along) + 0.018;
+                        crystal = crystal.max(((thick - perp) * n * 0.7).clamp(0.0, 1.0));
+                    }
+                    for (branch, reach) in [(0.30f32, 0.22f32), (0.50f32, 0.17f32)] {
+                        let ba = along - branch;
+                        if ba > 0.0 && ba < reach {
+                            let d = (perp - ba * 0.95).abs();
+                            let thick = 0.036 * (1.0 - ba / reach) + 0.012;
+                            crystal = crystal.max(((thick - d) * n * 0.7).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                // bright core
+                let core = ((0.10 - r) * n * 0.8).clamp(0.0, 1.0);
+                crystal = crystal.max(core);
+
+                let cr = 0.94 * crystal + c[0] * (1.0 - crystal);
+                let cg = 0.97 * crystal + c[1] * (1.0 - crystal);
+                let cb = 1.00 * crystal + c[2] * (1.0 - crystal);
+                // bottom-up rows: flip y when storing
+                let row = size - 1 - y;
+                let o = ((row * size + x) * 4) as usize;
+                px[o] = (cb.clamp(0.0, 1.0) * alpha * 255.0) as u8;
+                px[o + 1] = (cg.clamp(0.0, 1.0) * alpha * 255.0) as u8;
+                px[o + 2] = (cr.clamp(0.0, 1.0) * alpha * 255.0) as u8;
+                px[o + 3] = (alpha * 255.0) as u8;
+            }
+        }
+        px
+    }
+
+    pub fn set_window_icon() {
+        let hwnd = unsafe { GetActiveWindow() };
+        if hwnd.is_null() {
+            return;
+        }
+        const SZ: i32 = 64;
+        let dib = icon_dib(SZ);
+        let mask = vec![0u8; (SZ * SZ / 8) as usize];
+        unsafe {
+            let color = CreateBitmap(SZ, SZ, 1, 32, dib.as_ptr() as _);
+            let hbm_mask = CreateBitmap(SZ, SZ, 1, 1, mask.as_ptr() as _);
+            let info = ICONINFO {
+                fIcon: 1,
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: hbm_mask,
+                hbmColor: color,
+            };
+            let icon = CreateIconIndirect(&info);
+            DeleteObject(color as _);
+            DeleteObject(hbm_mask as _);
+            if !icon.is_null() {
+                // ICON_SMALL = 0, ICON_BIG = 1
+                SendMessageW(hwnd, WM_SETICON, 0, icon as isize);
+                SendMessageW(hwnd, WM_SETICON, 1, icon as isize);
+            }
+        }
+    }
+}
+
 /// Name of the OpenGL renderer the window ended up on (useful in benchmarks).
 #[cfg(windows)]
 fn gl_renderer_name() -> String {
@@ -446,8 +573,11 @@ impl Renderer {
             shaders::SNOW_VERTEX,
             shaders::SNOW_FRAGMENT,
             snow_pipeline,
-            vec![],
-            &[],
+            vec![
+                ("u_cam_pos", UniformType::Float3),
+                ("u_texel", UniformType::Float2),
+            ],
+            &["u_scene"],
         );
         let fog_mat = make_material(
             shaders::POST_VERTEX,
@@ -874,8 +1004,15 @@ impl Game {
         gl_use_default_material();
 
         // ---------------- Main scene into RT ----------------
-        let fovy = 60f32.to_radians();
+        // Vertical FOV: 60 degrees in landscape. Square and portrait windows
+        // widen it (to keep a horizontal FOV of at least 70 degrees) up to 90
+        // degrees, so a 9:16 display frames the valley instead of telephoto-cropping it.
         let aspect = sw as f32 / sh as f32;
+        let min_h_fov = 70f32.to_radians();
+        let fovy_portrait = 2.0 * ((min_h_fov * 0.5).tan() / aspect.max(0.05)).atan();
+        let fovy = fovy_portrait
+            .clamp(60f32.to_radians(), 90f32.to_radians())
+            .max(60f32.to_radians());
         let scene_cam = Camera3D {
             position: eye,
             target: eye + fwd,
@@ -1041,6 +1178,13 @@ impl Game {
             ..Default::default()
         };
         set_camera(&snow_cam);
+        self.r.snow_mat.set_uniform("u_cam_pos", eye);
+        self.r
+            .snow_mat
+            .set_uniform("u_texel", vec2(1.0 / sw as f32, 1.0 / sh as f32));
+        self.r
+            .snow_mat
+            .set_texture("u_scene", self.r.scene_rt.texture.clone());
         gl_use_material(&self.r.snow_mat);
         draw_mesh(snow_mesh);
         set_default_camera();
@@ -1083,24 +1227,31 @@ impl Game {
         if self.hide_hud {
             return;
         }
+        // Logical pixels. The HUD is laid out against a 1280x700 reference and
+        // scaled by the short edge, so 1920x1080 landscape, 1080x1920 portrait
+        // and smaller windows all keep the same proportions and readable sizes.
+        let s = (sw.min(sh) / 700.0).clamp(0.55, 2.6);
+        let px = |v: f32| (v * s).round().max(6.0) as u16;
+        let margin = 30.0 * s;
+
         // title
         self.draw_spaced(
             "FROSTFALL",
-            30.0,
-            46.0,
-            22,
-            5.5,
+            margin,
+            46.0 * s,
+            px(22.0),
+            5.5 * s,
             Color::new(0.96, 0.97, 1.0, 0.90),
         );
 
         if self.show_fps {
             let label = format!("{:.0} fps", get_fps());
-            let w = measure_text(&label, None, 18, 1.0).width;
+            let w = measure_text(&label, None, px(18.0), 1.0).width;
             self.draw_text_shadow(
                 &label,
-                sw - w - 28.0,
-                42.0,
-                18,
+                sw - w - 28.0 * s,
+                42.0 * s,
+                px(18.0),
                 Color::new(0.94, 0.96, 1.0, 0.82),
             );
         }
@@ -1115,35 +1266,38 @@ impl Game {
         if fade > 0.01 {
             let a = fade * 0.85;
             let col = Color::new(0.93, 0.95, 1.0, a);
-            let y0 = sh - 62.0;
-            self.draw_text_shadow(
-                "WASD  walk    Shift  stride    Mouse  look",
-                30.0,
-                y0,
-                19,
-                col,
-            );
+            let col2 = Color::new(0.93, 0.95, 1.0, a * 0.78);
             let sound_state = match &self.audio {
                 Some(b) if !b.muted => "sound: on",
                 Some(_) => "sound: off",
                 None => "sound: n/a",
             };
-            self.draw_text_shadow(
-                &format!(
-                    "M  {sound_state}    Esc  pause    F3  fps    F11  fullscreen    R  new forest"
-                ),
-                30.0,
-                y0 + 25.0,
-                19,
-                Color::new(0.93, 0.95, 1.0, a * 0.78),
-            );
+            let line1 = "WASD  walk    Shift  stride    Mouse  look".to_string();
+            let line2 = format!("M  {sound_state}    Esc  pause    F3  fps");
+            let line3 = "F11  fullscreen    R  new forest".to_string();
+            let wide2 = format!("{line2}    {line3}");
+            let size = px(19.0);
+            let gap = 25.0 * s;
+            let avail = sw - margin * 2.0;
+            if measure_text(&wide2, None, size, 1.0).width <= avail {
+                // two-line layout (landscape and most portrait windows)
+                let y0 = sh - 62.0 * s;
+                self.draw_text_shadow(&line1, margin, y0, size, col);
+                self.draw_text_shadow(&wide2, margin, y0 + gap, size, col2);
+            } else {
+                // three-line stack for narrow windows
+                let y0 = sh - 62.0 * s - gap;
+                self.draw_text_shadow(&line1, margin, y0, size, col);
+                self.draw_text_shadow(&line2, margin, y0 + gap, size, col2);
+                self.draw_text_shadow(&line3, margin, y0 + 2.0 * gap, size, col2);
+            }
         }
 
         // sound toggle toast (top centre)
         if self.mute_toast > 0.0 {
             let t = self.mute_toast;
-            let fade_in = (t / 0.35).clamp(0.0, 1.0);
-            let fade_out = ((t - 1.9) / 0.7).clamp(0.0, 1.0);
+            let fade_in = ((2.6 - t) / 0.35).clamp(0.0, 1.0);
+            let fade_out = (t / 0.7).clamp(0.0, 1.0);
             let a = fade_in.min(fade_out);
             if a > 0.01 {
                 let label = if self.mute_toast_muted {
@@ -1152,8 +1306,8 @@ impl Game {
                     "SOUND ON"
                 };
                 let mut total = 0.0;
-                let size = 20u16;
-                let spacing = 4.0;
+                let size = px(20.0);
+                let spacing = 4.0 * s;
                 for ch in label.chars() {
                     total += measure_text(&ch.to_string(), None, size, 1.0).width + spacing;
                 }
@@ -1161,7 +1315,7 @@ impl Game {
                 self.draw_spaced(
                     label,
                     sw * 0.5 - total * 0.5,
-                    48.0,
+                    48.0 * s,
                     size,
                     spacing,
                     Color::new(0.96, 0.97, 1.0, a * 0.92),
@@ -1174,8 +1328,8 @@ impl Game {
             let cx = sw * 0.5;
             let cy = sh * 0.5;
             let title = "PAUSED";
-            let size = 40u16;
-            let spacing = 10.0;
+            let size = px(40.0);
+            let spacing = 10.0 * s;
             let mut total = 0.0;
             for ch in title.chars() {
                 total += measure_text(&ch.to_string(), None, size, 1.0).width + spacing;
@@ -1184,27 +1338,29 @@ impl Game {
             self.draw_spaced(
                 title,
                 cx - total * 0.5,
-                cy - 30.0,
+                cy - 30.0 * s,
                 size,
                 spacing,
                 Color::new(0.97, 0.98, 1.0, 0.95),
             );
             let sub = "Click to step back into the snow";
-            let dim = measure_text(sub, None, 22, 1.0);
+            let sub_size = px(22.0);
+            let dim = measure_text(sub, None, sub_size, 1.0);
             self.draw_text_shadow(
                 sub,
                 cx - dim.width * 0.5,
-                cy + 12.0,
-                22,
+                cy + 12.0 * s,
+                sub_size,
                 Color::new(0.90, 0.93, 1.0, 0.86),
             );
             let sub2 = "R  grow a new forest";
-            let dim2 = measure_text(sub2, None, 17, 1.0);
+            let sub2_size = px(17.0);
+            let dim2 = measure_text(sub2, None, sub2_size, 1.0);
             self.draw_text_shadow(
                 sub2,
                 cx - dim2.width * 0.5,
-                cy + 42.0,
-                17,
+                cy + 42.0 * s,
+                sub2_size,
                 Color::new(0.80, 0.86, 1.0, 0.6),
             );
         }
@@ -1217,10 +1373,14 @@ impl Game {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    #[cfg(windows)]
+    windesk::hide_owned_console();
     let cli = Cli::from_env();
     let seed = cli.seed.unwrap_or(20_261_230);
     let mut game = Game::new(seed, cli.hide_hud);
     game.hide_hud = cli.hide_hud;
+    #[cfg(windows)]
+    windesk::set_window_icon();
 
     let headless_mode = cli.shot.is_some() || cli.bench.is_some();
 
@@ -1246,9 +1406,8 @@ async fn main() {
     if cli.fullscreen {
         game.fullscreen = true;
     }
-    if let Some((w, h)) = cli.size {
-        request_new_screen_size(w, h);
-    }
+    // NOTE: `--size WxH` is applied in `window_conf()` as physical pixels; the
+    // window is already created at that size, so no DPI-scaled resize here.
 
     let mut frame_idx: u32 = 0;
     let mut bench_times: Vec<f32> = Vec::new();

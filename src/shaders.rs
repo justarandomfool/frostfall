@@ -483,10 +483,13 @@ attribute vec2 texcoord;
 attribute vec4 color0;
 attribute vec4 normal;
 uniform mat4 Projection;
+uniform vec3 u_cam_pos;
 varying vec2 v_uv;
 varying vec4 v_col;
 varying vec4 v_shape;
+varying float v_dist;
 void main() {
+    v_dist = length(position - u_cam_pos);
     v_uv = texcoord;
     v_col = color0 / 255.0;
     // normal.x = per-flake seed, normal.y = near-lens bokeh, normal.z = crystal kind
@@ -500,6 +503,9 @@ precision highp float;
 varying vec2 v_uv;
 varying vec4 v_col;
 varying vec4 v_shape;
+varying float v_dist;
+uniform sampler2D u_scene;
+uniform vec2 u_texel;
 
 // Six-armed dendrite in the unit disc. The flake is built from a main arm per
 // 60-degree sector plus two pairs of side twigs, so large flakes drifting past
@@ -529,6 +535,10 @@ float dendrite(float r, float ang, float seed, float pxRadius) {
 }
 
 void main() {
+    // The scene pass stores distance in alpha (square-root encoded over
+    // 0..300 m); flakes behind opaque geometry are hidden.
+    float d = texture2D(u_scene, gl_FragCoord.xy * u_texel).a;
+    if (v_dist > d * d * 300.0) discard;
     vec2 q = v_uv * 2.0 - 1.0;
     float r = length(q);
     if (r > 1.0) discard;
