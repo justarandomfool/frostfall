@@ -81,7 +81,8 @@ script). They are not read by the game.
   press; the lake and mountain range stay put so you keep your bearings).
 - **Native desktop packaging:** Windows icon (drawn in code) + console
   auto-hide when double-clicked; Linux `.desktop` launcher, SVG icon,
-  `install.sh`, `.deb` package and an **ARM64** Linux build.
+  `install.sh`, `.deb`, `.rpm` and Arch/CachyOS `.pkg.tar.zst` packages, plus
+  an **ARM64** Linux build.
 - **1080×1920 portrait support:** `--size` now sets a real physical-pixel
   window, FOV widens in portrait so the view is not cropped to a telephoto
   slice, and the HUD scales with the window and stacks its hints when narrow.
@@ -121,25 +122,50 @@ Explorer and shows its own snow-crystal icon in the taskbar and title bar. Run i
 from a terminal (`cmd` / PowerShell) and the console stays attached so you can
 see logs and use `--bench` / `--shot`.
 
-### Linux x86_64 (Ubuntu, Debian, Fedora, Arch, CachyOS, …)
-Requires X11 or XWayland (the default on most desktops), OpenGL, and ALSA/PipeWire.
+### Linux x86_64
 
-- **`frostfall_0.3.0_amd64.deb`** — Debian/Ubuntu package. Installs the binary,
-  a menu entry and the icon:
-  ```bash
-  sudo apt install ./frostfall_0.3.0_amd64.deb
-  ```
-  Then launch **Frostfall** from your application menu, or run `frostfall`.
-- **`frostfall-linux-x86_64.tar.gz`** — portable build for any glibc distro.
-  Extract it and either run `./frostfall` directly, or install it into your
-  application menu (no root needed):
-  ```bash
-  mkdir frostfall && tar -xzf frostfall-linux-x86_64.tar.gz -C frostfall
-  cd frostfall
-  ./install.sh                   # installs to ~/.local, adds menu entry + icon
-  ```
-  `./install.sh --uninstall` removes it again; `PREFIX=/usr/local sudo ./install.sh`
-  installs system-wide. From the repo you can also `cargo install --path .`.
+Requires X11 or XWayland (the default on most desktops), OpenGL, and
+ALSA/PipeWire. Pick the block for your distro — every package installs the
+binary, the **Frostfall** application-menu entry and the icon; afterwards
+launch **Frostfall** from your menu or run `frostfall`.
+
+**Ubuntu / Debian / Linux Mint (`.deb`)**
+```bash
+sudo apt install ./frostfall_0.3.0_amd64.deb
+```
+
+**Fedora / RHEL / Nobara (`.rpm`)**
+```bash
+# runtime libraries (usually already present on a desktop install)
+sudo dnf install libX11 libXi mesa-libGL alsa-lib
+# install the downloaded package
+sudo dnf install ./frostfall-0.3.0-1.x86_64.rpm
+```
+
+**CachyOS / Arch / Manjaro (`.pkg.tar.zst`)**
+```bash
+# runtime libraries
+sudo pacman -S --needed libx11 libxi mesa alsa-lib
+# install the downloaded package
+sudo pacman -U ./frostfall-0.3.0-1-x86_64.pkg.tar.zst
+```
+
+**Any distro, no root (portable tarball + `install.sh`)**
+```bash
+curl -LO https://github.com/justarandomfool/frostfall/releases/latest/download/frostfall-linux-x86_64.tar.gz
+mkdir -p frostfall && tar -xzf frostfall-linux-x86_64.tar.gz -C frostfall
+./frostfall/install.sh          # installs to ~/.local, adds menu entry + icon
+```
+
+Or run `./frostfall/frostfall` straight from the extracted folder without
+installing anything. `./frostfall/install.sh --uninstall` removes the user
+install again; `PREFIX=/usr/local sudo ./frostfall/install.sh` installs
+system-wide. The tarball layout is `frostfall`, `install.sh`,
+`frostfall.desktop`, `frostfall.svg`, `README.md`, `LICENSE`. From a clone you
+can also `cargo install --path .`.
+
+**Release files:** `frostfall_0.3.0_amd64.deb`, `frostfall-0.3.0-1.x86_64.rpm`,
+`frostfall-0.3.0-1-x86_64.pkg.tar.zst`, `frostfall-linux-x86_64.tar.gz`.
 
 ### Linux ARM64 (Raspberry Pi 4/5 64-bit, ARM laptops/servers, Asahi Linux)
 - **`frostfall-linux-aarch64.tar.gz`** — same layout as the x86_64 tarball
@@ -372,7 +398,7 @@ src/snow.rs                 falling-snow particle system
 src/audio.rs                WAV synthesis and playback (wind, snow steps, ice steps)
 src/noise.rs                CPU value/fractal/ridged noise and a small deterministic RNG
 packaging/linux/            frostfall.desktop, frostfall.svg, install.sh (menu entry + user install)
-.github/workflows/          Linux x64 (.tar.gz + .deb) and Linux ARM64 builds, attached to releases
+.github/workflows/          Linux builds: x64 .tar.gz/.deb/.rpm/.pkg.tar.zst + ARM64 .tar.gz
 ```
 
 The only runtime dependencies are the Rust standard library and the crates

@@ -20,7 +20,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev pkg-config
+            libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev pkg-config \
+            rpm zstd
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -70,6 +71,79 @@ jobs:
           dpkg-deb --info "frostfall_${VERSION}_amd64.deb"
           dpkg-deb --contents "frostfall_${VERSION}_amd64.deb"
 
+      - name: Build Fedora/RHEL .rpm package
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          RPMTOP=$(mktemp -d)
+          mkdir -p "$RPMTOP/BUILD" "$RPMTOP/RPMS" "$RPMTOP/SOURCES" "$RPMTOP/SPECS" "$RPMTOP/SRPMS"
+          cat > "$RPMTOP/SPECS/frostfall.spec" <<EOF
+          Name:           frostfall
+          Version:        $VERSION
+          Release:        1
+          Summary:        A procedural first-person winter walk
+          License:        MIT
+          URL:            https://github.com/justarandomfool/frostfall
+          AutoReqProv:    no
+
+          %description
+          Explore a snow-covered pine forest, a frozen lake and jagged alpine
+          peaks. Every visual and sound is generated from code at start-up, so
+          there are no asset files.
+
+          %install
+          mkdir -p %{buildroot}/usr/bin
+          install -m 755 $GITHUB_WORKSPACE/target/release/frostfall %{buildroot}/usr/bin/frostfall
+          mkdir -p %{buildroot}/usr/share/applications
+          install -m 644 $GITHUB_WORKSPACE/packaging/linux/frostfall.desktop %{buildroot}/usr/share/applications/frostfall.desktop
+          mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps
+          install -m 644 $GITHUB_WORKSPACE/packaging/linux/frostfall.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/frostfall.svg
+          mkdir -p %{buildroot}/usr/share/doc/frostfall
+          install -m 644 $GITHUB_WORKSPACE/README.md $GITHUB_WORKSPACE/LICENSE %{buildroot}/usr/share/doc/frostfall/
+
+          %files
+          /usr/bin/frostfall
+          /usr/share/applications/frostfall.desktop
+          /usr/share/icons/hicolor/scalable/apps/frostfall.svg
+          /usr/share/doc/frostfall/README.md
+          /usr/share/doc/frostfall/LICENSE
+          EOF
+          rpmbuild --define "_topdir $RPMTOP" -bb "$RPMTOP/SPECS/frostfall.spec"
+          cp "$RPMTOP"/RPMS/*/*.rpm .
+          ls -lh frostfall-*.rpm
+          rpm -qip frostfall-*.rpm
+          rpm -qlp frostfall-*.rpm
+
+      - name: Build Arch/CachyOS .pkg.tar.zst package
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          PKG=archroot
+          mkdir -p "$PKG/usr/bin" "$PKG/usr/share/applications" \
+            "$PKG/usr/share/icons/hicolor/scalable/apps" "$PKG/usr/share/doc/frostfall"
+          install -m 755 target/release/frostfall "$PKG/usr/bin/frostfall"
+          install -m 644 packaging/linux/frostfall.desktop "$PKG/usr/share/applications/frostfall.desktop"
+          install -m 644 packaging/linux/frostfall.svg "$PKG/usr/share/icons/hicolor/scalable/apps/frostfall.svg"
+          install -m 644 README.md LICENSE "$PKG/usr/share/doc/frostfall/"
+          SIZE=$(du -sb "$PKG/usr" | cut -f1)
+          cat > "$PKG/.PKGINFO" <<EOF
+          pkgname = frostfall
+          pkgbase = frostfall
+          pkgver = ${VERSION}-1
+          pkgdesc = A procedural first-person winter walk through a snowy pine forest, frozen lake and alpine peaks
+          url = https://github.com/justarandomfool/frostfall
+          builddate = $(date +%s)
+          packager = justarandomfool
+          size = $SIZE
+          arch = x86_64
+          license = MIT
+          depend = libx11
+          depend = libxi
+          depend = mesa
+          depend = alsa-lib
+          EOF
+          tar --zstd -cf "frostfall-${VERSION}-1-x86_64.pkg.tar.zst" -C "$PKG" .PKGINFO usr
+          ls -lh frostfall-*.pkg.tar.zst
+          tar --zstd -tf frostfall-*.pkg.tar.zst
+
       - name: Upload Linux x64 build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -78,6 +152,8 @@ jobs:
             target/release/frostfall
             frostfall-linux-x86_64.tar.gz
             frostfall_*_amd64.deb
+            frostfall-*.x86_64.rpm
+            frostfall-*.pkg.tar.zst
 
       - name: Attach Linux x64 packages to latest release
         if: github.ref == 'refs/heads/main'
@@ -85,7 +161,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG=$(gh release view --json tagName --jq .tagName)
-          gh release upload "$TAG" frostfall-linux-x86_64.tar.gz frostfall_*_amd64.deb --clobber
+          gh release upload "$TAG" frostfall-linux-x86_64.tar.gz frostfall_*_amd64.deb \
+            frostfall-*.x86_64.rpm frostfall-*.pkg.tar.zst --clobber
 
   linux-arm64:
     runs-on: ubuntu-24.04-arm
