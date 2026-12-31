@@ -111,6 +111,28 @@ script). They are not read by the game.
 
 ---
 
+## System requirements
+
+These are estimated hardware targets for v0.4.0. Actual performance depends on
+GPU drivers, resolution and scene complexity.
+
+| | Minimum | Recommended |
+| --- | --- | --- |
+| OS | Windows 10/11 64-bit or Linux x86_64/ARM64 | Windows 11 64-bit or 64-bit Linux |
+| CPU | Intel Core i3-1115G4 or similar | Intel Core i5 or AMD Ryzen 5 or better |
+| GPU | Intel UHD integrated graphics or similar, with OpenGL support | NVIDIA GeForce MX330 2 GB or better |
+| RAM | 4 GB | 8 GB |
+| Storage | 10 MB free for the standalone game | 10 MB free, plus runtime space if using Flatpak |
+| Display | 1280×720 | 1920×1080 |
+
+The minimum target is 720p. For 1080p and a steadier 60 FPS, a faster GPU may
+be needed. v0.4.0 measured about 149 FPS at 720p on Intel UHD in a fixed lake
+view. The MX330 was measured on v0.3.0, and v0.4.0 has not been tested on it.
+
+Linux requires X11 or XWayland, OpenGL and an audio backend such as ALSA or
+PipeWire. Flatpak installs its required runtime separately and needs extra disk
+space for it. ARM64 performance varies by device.
+
 ## Download
 
 Grab the ready-to-play build from the [Releases page](https://github.com/justarandomfool/frostfall/releases/latest):
