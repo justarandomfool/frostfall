@@ -81,8 +81,8 @@ script). They are not read by the game.
   press; the lake and mountain range stay put so you keep your bearings).
 - **Native desktop packaging:** Windows icon (drawn in code) + console
   auto-hide when double-clicked; Linux `.desktop` launcher, SVG icon,
-  `install.sh`, `.deb`, `.rpm` and Arch/CachyOS `.pkg.tar.zst` packages, plus
-  an **ARM64** Linux build.
+  `install.sh`, `.deb`, `.rpm`, Arch/CachyOS `.pkg.tar.zst` and **Flatpak**
+  (`.flatpak` bundle) packages, plus an **ARM64** Linux build.
 - **1080×1920 portrait support:** `--size` now sets a real physical-pixel
   window, FOV widens in portrait so the view is not cropped to a telephoto
   slice, and the HUD scales with the window and stacks its hints when narrow.
@@ -129,6 +129,19 @@ ALSA/PipeWire. Pick the block for your distro — every package installs the
 binary, the **Frostfall** application-menu entry and the icon; afterwards
 launch **Frostfall** from your menu or run `frostfall`.
 
+**Flatpak (any distro, sandboxed)**
+```bash
+# one-time: make sure the Flathub remote exists so the Freedesktop runtime can be fetched
+flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+# install the bundle from this release and run it
+flatpak install --user ./frostfall-0.3.0-x86_64.flatpak
+flatpak run io.github.justarandomfool.Frostfall
+```
+After the first install, **Frostfall** also appears in your application menu
+(under its app ID `io.github.justarandomfool.Frostfall`). It needs the
+`org.freedesktop.Platform//25.08` runtime, which `flatpak install` pulls from
+Flathub automatically.
+
 **Ubuntu / Debian / Linux Mint (`.deb`)**
 ```bash
 sudo apt install ./frostfall_0.3.0_amd64.deb
@@ -165,7 +178,8 @@ system-wide. The tarball layout is `frostfall`, `install.sh`,
 can also `cargo install --path .`.
 
 **Release files:** `frostfall_0.3.0_amd64.deb`, `frostfall-0.3.0-1.x86_64.rpm`,
-`frostfall-0.3.0-1-x86_64.pkg.tar.zst`, `frostfall-linux-x86_64.tar.gz`.
+`frostfall-0.3.0-1-x86_64.pkg.tar.zst`, `frostfall-0.3.0-x86_64.flatpak`,
+`frostfall-linux-x86_64.tar.gz`.
 
 ### Linux ARM64 (Raspberry Pi 4/5 64-bit, ARM laptops/servers, Asahi Linux)
 - **`frostfall-linux-aarch64.tar.gz`** — same layout as the x86_64 tarball
@@ -398,7 +412,8 @@ src/snow.rs                 falling-snow particle system
 src/audio.rs                WAV synthesis and playback (wind, snow steps, ice steps)
 src/noise.rs                CPU value/fractal/ridged noise and a small deterministic RNG
 packaging/linux/            frostfall.desktop, frostfall.svg, install.sh (menu entry + user install)
-.github/workflows/          Linux builds: x64 .tar.gz/.deb/.rpm/.pkg.tar.zst + ARM64 .tar.gz
+packaging/flatpak/          Flatpak manifest + AppStream metainfo (io.github.justarandomfool.Frostfall)
+.github/workflows/          Linux x64 (.tar.gz/.deb/.rpm/.pkg.tar.zst), Flatpak and ARM64 builds
 ```
 
 The only runtime dependencies are the Rust standard library and the crates

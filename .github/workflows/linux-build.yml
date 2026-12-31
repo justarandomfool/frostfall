@@ -209,3 +209,61 @@ jobs:
         run: |
           TAG=$(gh release view --json tagName --jq .tagName)
           gh release upload "$TAG" frostfall-linux-aarch64.tar.gz --clobber
+
+  flatpak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+
+      - name: Install Rust toolchain (for vendoring crates)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Freedesktop runtime, SDK and Rust extension
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08
+
+      - name: Stage source with vendored crates
+        run: |
+          mkdir -p flatpak-src
+          git archive HEAD | tar -x -C flatpak-src
+          cargo vendor --locked flatpak-src/vendor > /dev/null
+          cat >> flatpak-src/.cargo/config.toml <<'EOF'
+
+          [source.crates-io]
+          replace-with = "vendored-sources"
+
+          [source.vendored-sources]
+          directory = "/run/build/frostfall/vendor"
+          EOF
+
+      - name: Build Flatpak and export bundle
+        run: |
+          flatpak-builder --force-clean \
+            --repo=flatpak-repo --state-dir=flatpak-state \
+            flatpak-build flatpak-src/packaging/flatpak/io.github.justarandomfool.Frostfall.yml
+          VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          flatpak build-bundle flatpak-repo "frostfall-${VERSION}-x86_64.flatpak" io.github.justarandomfool.Frostfall
+          ls -lh frostfall-*.flatpak
+
+      - name: Upload Flatpak bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: frostfall-flatpak-x86_64
+          path: frostfall-*.flatpak
+
+      - name: Attach Flatpak bundle to latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release view --json tagName --jq .tagName)
+          gh release upload "$TAG" frostfall-*.flatpak --clobber

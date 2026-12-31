@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.justarandomfool.Frostfall</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Frostfall</name>
+  <summary>A procedural first-person winter walk</summary>
+  <developer id="io.github.justarandomfool">
+    <name>justarandomfool</name>
+  </developer>
+  <description>
+    <p>
+      A first-person winter walk through a procedurally generated snow forest:
+      a frozen lake, tall snow-laden pines, jagged alpine peaks, low-lying
+      volumetric valley fog, soft blue shadows, a low golden sun, drifting
+      crystal snow and quiet, fully synthesised sound.
+    </p>
+    <p>
+      Everything on screen and in the mix — terrain, lake, mountains, trees,
+      rocks, sky, snowflakes, shaders and audio — is generated from code at
+      start-up. There are no asset files.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.justarandomfool.Frostfall.desktop</launchable>
+  <url type="homepage">https://github.com/justarandomfool/frostfall</url>
+  <url type="bugtracker">https://github.com/justarandomfool/frostfall/issues</url>
+  <categories>
+    <category>Game</category>
+    <category>Simulation</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <supports_developer_ui>false</supports_developer_ui>
+</component>
