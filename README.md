@@ -3,8 +3,8 @@
 [![Rust](https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![macroquad](https://img.shields.io/badge/engine-macroquad%200.4-blue)](https://macroquad.rs/)
 [![Assets](https://img.shields.io/badge/runtime%20assets-0%20files%20(pure%20code)-brightgreen)](#why-pure-code)
-[![Size](https://img.shields.io/badge/exe%20size-1.08%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
-[![Download](https://img.shields.io/badge/zip%20size-546%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Size](https://img.shields.io/badge/exe%20size-1.12%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Download](https://img.shields.io/badge/zip%20size-~566%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![Made with AI](https://img.shields.io/badge/made%20with-AI-8A2BE2)](#credits--transparency)
 [![Release](https://img.shields.io/github/v/release/justarandomfool/frostfall?label=latest)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
@@ -32,7 +32,7 @@ external shader files exist anywhere in this repo. Everything is computed from a
 single deterministic seed (`20261230` by default — press `R` in-game for a new
 forest, or pass `--seed <N>`):
 
-- **1.08 MB standalone Windows executable** (`1,133,056` bytes, statically linked CRT via `+crt-static`)
+- **~1.12 MB standalone Windows executable** (statically linked CRT via `+crt-static`)
 - **Zero external asset folder** — download `frostfall.exe` and double-click
 - **Fast cold start** — the entire world builds in ~0.1 s and synthesises 15 WAV buffers in memory
 
@@ -49,8 +49,15 @@ script). They are not read by the game.
   jagged rims, curved snow caps, dark green needle hems, and closed undersides.
 - **Volumetric valley fog** — raymarched low-lying mist hugging the lake and
   clearing, lit by warm sun shafts through the shadow map.
-- **Dynamic 4096×4096 soft shadows** — texel-snapped packed-depth shadow map with
-  12-tap Vogel-disk PCF rotated per pixel.
+- **Cached 2048×2048 soft shadows** — texel-snapped packed-depth shadow map with
+  a 12-tap Vogel-disk PCF rotated per pixel, re-rendered only once you have
+  walked a few metres from where it was last captured.
+- **A place to walk to** — a snow-roofed log cabin across the lake with lit
+  windows and drifting chimney smoke, footprints trailing behind you, visible
+  breath in the cold air, and birds wheeling over the clearing.
+- **Living forest and ice** — pines sway gently in the wind while their shadows
+  stay anchored to the cached shadow map, dead grass, shrubs and fallen logs
+  break up the snow, and the trees around the lake reflect in the ice.
 - **5,000 crystal snowflakes** — camera-wrapped particles drawn crisp after fog
   and post-processing, occluded by trees, terrain and rocks (so flakes never show
   through geometry) and catching warm light near the sun.
@@ -68,7 +75,14 @@ script). They are not read by the game.
 
 ## Changelog
 
-### `v0.4.0` — Current release
+### `v0.4.1` — Current release
+- Replaced the sky dome with full-screen view rays so the sky always covers the
+  viewport, including at the edges on Linux/Mesa drivers.
+- FPS is unlocked by default. Use `--vsync` to synchronize to your display.
+- Replaced reversed-edge `smoothstep` calls in several shaders with portable
+  equivalents (GLSL ES 1.00 leaves `edge0 >= edge1` undefined).
+
+### `v0.4.0`
 - Immutable GPU buffers for static world geometry, cached 2048-square shadows and 80% scene rendering with native-resolution HUD.
 - Added a woodland cabin, footprints, birds, breath, chimney smoke, undergrowth, logs, foliage motion and tree reflections on ice.
 
@@ -113,7 +127,7 @@ script). They are not read by the game.
 
 ## System requirements
 
-These are estimated hardware targets for v0.4.0. Actual performance depends on
+These are estimated hardware targets for v0.4.1. Actual performance depends on
 GPU drivers, resolution and scene complexity.
 
 | | Minimum | Recommended |
@@ -125,9 +139,11 @@ GPU drivers, resolution and scene complexity.
 | Storage | 10 MB free for the standalone game | 10 MB free, plus runtime space if using Flatpak |
 | Display | 1280×720 | 1920×1080 |
 
-The minimum target is 720p. For 1080p and a steadier 60 FPS, a faster GPU may
-be needed. v0.4.0 measured about 149 FPS at 720p on Intel UHD in a fixed lake
-view. The MX330 was measured on v0.3.0, and v0.4.0 has not been tested on it.
+The minimum target is 720p. On the MX330, v0.4.1 measured about 133 FPS at
+1920×1080 fullscreen (the lake panorama, its slowest view) and 246–265 FPS at
+1280×720, so 60 FPS is comfortable on that class of GPU. On Intel UHD Graphics
+at 1280×720, a fixed lake view measured 149 FPS in v0.4.0 (up from 46.7 FPS in
+v0.3.0). Older integrated GPUs may still prefer 720p for a steady 60 FPS.
 
 Linux requires X11 or XWayland, OpenGL and an audio backend such as ALSA or
 PipeWire. Flatpak installs its required runtime separately and needs extra disk
@@ -140,7 +156,7 @@ Grab the ready-to-play build from the [Releases page](https://github.com/justara
 ### Windows 10/11 x64
 - **`frostfall.exe`** — single self-contained executable.
   No installer, no asset files, no VC++ redistributable needed.
-- **`frostfall-v0.4.0-windows-x64.zip`** — the same exe plus this README.
+- **`frostfall-v0.4.1-windows-x64.zip`** — the same exe plus this README.
 
 Double-click `frostfall.exe`, click the window once to capture the mouse, and
 walk. The game hides the empty console window automatically when launched from
@@ -160,7 +176,7 @@ launch **Frostfall** from your menu or run `frostfall`.
 # one-time: make sure the Flathub remote exists so the Freedesktop runtime can be fetched
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 # install the bundle from this release and run it
-flatpak install --user ./frostfall-0.4.0-x86_64.flatpak
+flatpak install --user ./frostfall-0.4.1-x86_64.flatpak
 flatpak run io.github.justarandomfool.Frostfall
 ```
 After the first install, **Frostfall** also appears in your application menu
@@ -170,7 +186,7 @@ Flathub automatically.
 
 **Ubuntu / Debian / Linux Mint (`.deb`)**
 ```bash
-sudo apt install ./frostfall_0.4.0_amd64.deb
+sudo apt install ./frostfall_0.4.1_amd64.deb
 ```
 
 **Fedora / RHEL / Nobara (`.rpm`)**
@@ -178,7 +194,7 @@ sudo apt install ./frostfall_0.4.0_amd64.deb
 # runtime libraries (usually already present on a desktop install)
 sudo dnf install libX11 libXi mesa-libGL alsa-lib
 # install the downloaded package
-sudo dnf install ./frostfall-0.4.0-1.x86_64.rpm
+sudo dnf install ./frostfall-0.4.1-1.x86_64.rpm
 ```
 
 **CachyOS / Arch / Manjaro (`.pkg.tar.zst`)**
@@ -186,7 +202,7 @@ sudo dnf install ./frostfall-0.4.0-1.x86_64.rpm
 # runtime libraries
 sudo pacman -S --needed libx11 libxi mesa alsa-lib
 # install the downloaded package
-sudo pacman -U ./frostfall-0.4.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./frostfall-0.4.1-1-x86_64.pkg.tar.zst
 ```
 
 **Any distro, no root (portable tarball + `install.sh`)**
@@ -203,8 +219,8 @@ system-wide. The tarball layout is `frostfall`, `install.sh`,
 `frostfall.desktop`, `frostfall.svg`, `README.md`, `LICENSE`. From a clone you
 can also `cargo install --path .`.
 
-**Release files:** `frostfall_0.4.0_amd64.deb`, `frostfall-0.4.0-1.x86_64.rpm`,
-`frostfall-0.4.0-1-x86_64.pkg.tar.zst`, `frostfall-0.4.0-x86_64.flatpak`,
+**Release files:** `frostfall_0.4.1_amd64.deb`, `frostfall-0.4.1-1.x86_64.rpm`,
+`frostfall-0.4.1-1-x86_64.pkg.tar.zst`, `frostfall-0.4.1-x86_64.flatpak`,
 `frostfall-linux-x86_64.tar.gz`.
 
 ### Linux ARM64 (Raspberry Pi 4/5 64-bit, ARM laptops/servers, Asahi Linux)
@@ -280,14 +296,7 @@ change from crunchy snow to crisp ice once you step onto it.
 
 ## Benchmark (60 fps target)
 
-### v0.4.0 comparison
-
-On Intel UHD Graphics at 1280×720, a fixed lake view over six seconds measured
-46.7 FPS in v0.3.0 and 149.2 FPS in v0.4.0. The 1% lows were approximately
-39 and 114 FPS respectively. These are local measurements on Intel UHD
-Graphics. MX330 performance for v0.4.0 remains unmeasured.
-
-### Historical v0.3.0 measurements on MX330
+### v0.4.1 on the target laptop (MX330)
 
 Measured on the target laptop:
 
@@ -295,19 +304,29 @@ Measured on the target laptop:
 - **GPU:** NVIDIA GeForce MX330, 2 GB (OpenGL renderer: `NVIDIA GeForce MX330/PCIe/SSE2`)
 - **OS:** Windows 11
 - **Resolution:** Native HiDPI 1920 x 1080 default (`high_dpi: true`; 1920 x 1050 windowed on a 1080p display at 150% DPI scaling, 1920 x 1080 fullscreen with `F11` / `--fullscreen`)
-- **Build:** `cargo build --release` (opt-level 3, fat LTO, panic abort, stripped)
+- **Build:** `cargo build --release` (opt-level 3, fat LTO, panic abort, stripped), vsync off
 
-| Scenario | Resolution | Avg FPS | 1% low FPS | Median frame | 99th pct frame | Frames >= 33 ms |
+| Scenario | Resolution | v0.3.0 avg FPS | v0.4.1 avg FPS | 1% low FPS | Median frame | 99th pct frame |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Forest walk + sound (12 s, fullscreen) | 1920 x 1080 | **55.7** | 48 | 17.84 ms | 20.70 ms | 0 |
-| Spawn 360-degree panorama (11.5 s, fullscreen) | 1920 x 1080 | **53.8** | 47 | 18.49 ms | 21.26 ms | 0 |
-| On the frozen lake, 360-degree panorama (11.5 s, fullscreen) - **worst view** | 1920 x 1080 | **50.1** | 44 | 19.91 ms | 22.81 ms | 1 |
-| Spawn 360-degree panorama (11.5 s, windowed) | 1280 x 720 | **74.6** | 62 | 13.38 ms | 16.01 ms | 0 |
-| Lake 360-degree panorama (11.5 s, windowed) | 1280 x 720 | **71.5** | 60 | 13.98 ms | 16.71 ms | 0 |
+| Forest walk + sound (12 s, fullscreen) | 1920 x 1080 | 55.7 | **132.8** | 99 | 7.41 ms | 10.11 ms |
+| Spawn 360-degree panorama (11.5 s, fullscreen) | 1920 x 1080 | 53.8 | **136.9** | 108 | 7.24 ms | 9.22 ms |
+| On the frozen lake, 360-degree panorama (11.5 s, fullscreen) - **worst view** | 1920 x 1080 | 50.1 | **132.9** | 107 | 7.51 ms | 9.37 ms |
+| Spawn 360-degree panorama (11.5 s, windowed) | 1280 x 720 | 74.6 | **264.5** | 197 | 3.73 ms | 5.08 ms |
+| Lake 360-degree panorama (11.5 s, windowed) | 1280 x 720 | 71.5 | **246.1** | 185 | 4.05 ms | 5.41 ms |
 
-The MX330 renders native **1920 x 1080** at ~56 fps walking (~50 fps worst-case
-lake spin) and holds well above 60 fps at 1280 x 720. Faster GPUs lock to 60 fps
-at 1080p easily. Portrait 1080 x 1920 has the same pixel count as 1920 x 1080.
+v0.4.1 is 2.4-2.7x faster than v0.3.0 at 1920 x 1080 and 3.4-3.5x faster at
+1280 x 720 on the same machine, thanks to the cached shadow map, 64 smaller tree
+regions, immutable GPU world buffers, the 80% scene buffer and the near-first
+draw order. No benchmark frame reached 20 ms (slowest single frame: 11.4 ms),
+and `--vsync` holds a steady **60.0 FPS**. Portrait 1080 x 1920 has the same
+pixel count as 1920 x 1080.
+
+### Intel UHD Graphics (720p, fixed lake view, 6 s)
+
+On Intel UHD Graphics at 1280x720, a fixed lake view measured **46.7 FPS** in
+v0.3.0 and **149.2 FPS** in v0.4.0; the 1% lows were approximately 39 and 114
+FPS. Those are local measurements on the Intel machine; v0.4.1 keeps the same
+renderer and only changes the sky pass.
 
 Reproduce with `bench.ps1` (or run `target\release\frostfall.exe` with the flags
 shown below):
@@ -316,15 +335,18 @@ shown below):
 powershell -ExecutionPolicy Bypass -File .\bench.ps1
 
 # or individually:
-.\target\release\frostfall.exe --bench 12 --sound --fullscreen
-.\target\release\frostfall.exe --bench 10 --vsync --fullscreen
-.\target\release\frostfall.exe --bench 11.5 --pose "-3,-22,0,1" --spin --fullscreen
-.\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin --fullscreen
+.\target\release\frostfall.exe --bench 12 --sound
+.\target\release\frostfall.exe --bench 10 --vsync
+.\target\release\frostfall.exe --bench 11.5 --pose "-3,-22,0,1" --spin
+.\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin
+.\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin --size 1280x720
 ```
 
-`--bench` disables vsync and prints avg / p50 / p95 / p99 / max, ~1% low,
-slow-frame counts and the OpenGL renderer name; `--vsync` keeps display pacing
-on so you can see the real 60 fps lock.
+`--bench` runs with vsync off and prints avg / p50 / p95 / p99 / max, ~1% low,
+slow-frame counts and the OpenGL renderer name; add `--vsync` to keep display
+pacing on and see the real 60 FPS lock (and `--fullscreen` to force 1920 x 1080
+on a 150% DPI display). The table's 1080p runs used `--fullscreen`; the 720p
+runs used `--size 1280x720`.
 
 ---
 
@@ -381,9 +403,9 @@ on so you can see the real 60 fps lock.
 
 1. **Shadow pass** - scene geometry into a 2048 x 2048 RGBA8 render target,
    packing depth into four bytes with a white clear.
-2. **Scene pass** - sky sphere (depth test off) and opaque world are drawn into
-   an offscreen scene target with its own depth buffer, encoding ray distance in
-   alpha.
+2. **Scene pass** - full-screen sky (view rays, no depth) and opaque world are
+   drawn into an offscreen scene target with its own depth buffer, encoding ray
+   distance in alpha.
 3. **Volumetric fog pass** - two-fifths-resolution raymarch through the valley
    mist layer with shadow-map lookups for sun shafts.
 4. **Post pass** - fullscreen triangle pair composites the fog buffer with a
@@ -407,11 +429,11 @@ frostfall.exe [options]
 --time <seconds>         offset for procedural animation time
 --size <WxH>             physical-pixel window size (e.g. 1920x1080, 1080x1920)
 --fullscreen             start in fullscreen mode
---novsync                disable vsync in normal play
+--novsync                disable vsync (default)
 --nohud                  hide the HUD
 --bench <seconds>        walk benchmark; disables vsync unless --vsync is given
 --spin                   with --bench and --pose: hold position and turn 360+
---vsync                  keep vsync on during --bench
+--vsync                  enable vsync during play or benchmarks
 --sound                  start the sound bank and footsteps during --bench
 ```
 

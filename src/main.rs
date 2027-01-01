@@ -106,7 +106,8 @@ impl Cli {
 
 fn window_conf() -> MqConf {
     let cli = Cli::from_env();
-    let novsync = (cli.novsync || cli.bench.is_some()) && !cli.vsync;
+    // Unlocked by default. Pass --vsync to opt into display synchronization.
+    let novsync = !cli.vsync || cli.novsync;
     let (ww, wh) = cli
         .size
         .map(|(w, h)| (w.max(64.0) as i32, h.max(64.0) as i32))
@@ -407,7 +408,6 @@ struct Renderer {
     mist_mat: Material,
     fog_mat: Material,
     post_mat: Material,
-    sky_mesh: Mesh,
     post_mesh: Mesh,
     shadow_rt: RenderTarget,
     scene_rt: RenderTarget,
@@ -439,41 +439,6 @@ fn make_material(
     };
     load_material(ShaderSource::Glsl { vertex, fragment }, params)
         .unwrap_or_else(|e| panic!("shader error: {e:?}"))
-}
-
-fn build_sky_mesh() -> Mesh {
-    const LON: usize = 20;
-    const LAT: usize = 12;
-    let mut verts = Vec::with_capacity((LAT + 1) * LON);
-    let mut idx = Vec::with_capacity(LAT * LON * 6);
-    for j in 0..=LAT {
-        let phi = (j as f32 / LAT as f32 - 0.5) * std::f32::consts::PI;
-        for i in 0..LON {
-            let th = i as f32 / LON as f32 * TAU;
-            let d = vec3(phi.cos() * th.cos(), phi.sin(), phi.cos() * th.sin());
-            verts.push(Vertex {
-                position: d,
-                uv: vec2(0.0, 0.0),
-                color: [255, 255, 255, 255],
-                normal: vec4(0.0, 1.0, 0.0, 0.0),
-            });
-        }
-    }
-    for j in 0..LAT {
-        for i in 0..LON {
-            let i1 = (i + 1) % LON;
-            let a = (j * LON + i) as u16;
-            let b = (j * LON + i1) as u16;
-            let c = ((j + 1) * LON + i) as u16;
-            let d = ((j + 1) * LON + i1) as u16;
-            idx.extend_from_slice(&[a, c, b, b, c, d]);
-        }
-    }
-    Mesh {
-        vertices: verts,
-        indices: idx,
-        texture: None,
-    }
 }
 
 fn build_post_mesh() -> Mesh {
@@ -556,7 +521,11 @@ impl Renderer {
             shaders::SKY_FRAGMENT,
             sky_pipeline,
             vec![
-                ("u_cam_pos", UniformType::Float3),
+                ("u_cam_right", UniformType::Float3),
+                ("u_cam_up", UniformType::Float3),
+                ("u_cam_fwd", UniformType::Float3),
+                ("u_tan_half_fov", UniformType::Float1),
+                ("u_aspect", UniformType::Float1),
                 ("u_sun_dir", UniformType::Float3),
                 ("u_fog_cool", UniformType::Float3),
                 ("u_fog_warm", UniformType::Float3),
@@ -646,7 +615,6 @@ impl Renderer {
             mist_mat,
             fog_mat,
             post_mat,
-            sky_mesh: build_sky_mesh(),
             post_mesh: build_post_mesh(),
             shadow_rt,
             scene_rt,
@@ -1167,15 +1135,23 @@ impl Game {
         set_camera(&scene_cam);
         clear_background(Color::new(0.10, 0.13, 0.22, 1.0));
 
-        // sky dome
-        self.r.sky_mat.set_uniform("u_cam_pos", eye);
+        // Full-screen sky rays avoid dome clipping and driver-dependent
+        // coverage at the edge of the viewport.
+        let cam_right = fwd.cross(Vec3::Y).normalize_or_zero();
+        let cam_up = cam_right.cross(fwd).normalize_or_zero();
+        let tan_half_fov = (fovy * 0.5).tan();
+        self.r.sky_mat.set_uniform("u_cam_right", cam_right);
+        self.r.sky_mat.set_uniform("u_cam_up", cam_up);
+        self.r.sky_mat.set_uniform("u_cam_fwd", fwd);
+        self.r.sky_mat.set_uniform("u_tan_half_fov", tan_half_fov);
+        self.r.sky_mat.set_uniform("u_aspect", aspect);
         self.r.sky_mat.set_uniform("u_sun_dir", sun);
         self.r.sky_mat.set_uniform("u_fog_cool", self.look.fog_cool);
         self.r.sky_mat.set_uniform("u_fog_warm", self.look.fog_warm);
         self.r.sky_mat.set_uniform("u_time", st);
         self.r.sky_mat.set_uniform("u_exposure", self.look.exposure);
         gl_use_material(&self.r.sky_mat);
-        draw_mesh(&self.r.sky_mesh);
+        draw_mesh(&self.r.post_mesh);
 
         let hfov_half = (fovy * 0.5).tan().mul_add(aspect, 0.0).atan();
         let cos_half = hfov_half.cos();
@@ -1220,9 +1196,6 @@ impl Game {
         // The scene's alpha channel holds the encoded distance of every opaque
         // pixel; the fog shader marches the low mist layer up to that distance,
         // lighting each sample with a shadow-map lookup for soft sun shafts.
-        let cam_right = fwd.cross(Vec3::Y).normalize_or_zero();
-        let cam_up = cam_right.cross(fwd).normalize_or_zero();
-        let tan_half_fov = (fovy * 0.5).tan();
         let fog_cam = Camera2D {
             render_target: Some(self.r.fog_rt.clone()),
             ..Default::default()

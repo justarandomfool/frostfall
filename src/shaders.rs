@@ -189,9 +189,9 @@ void main() {
         cover = max(cover, smoothstep(0.74, 0.96, le + 0.16 * (n2 - 0.35)));
 
         float cn = vnoise(wp * 0.62 + vec2(4.0, 1.0));
-        float crack = smoothstep(0.030, 0.0, abs(cn - 0.5)) * smoothstep(0.35, 0.65, vnoise(wp * 0.21 + vec2(8.0, 2.0)));
+        float crack = (1.0 - smoothstep(0.0, 0.030, abs(cn - 0.5))) * smoothstep(0.35, 0.65, vnoise(wp * 0.21 + vec2(8.0, 2.0)));
         float cn2 = vnoise(wp * 1.7 + vec2(11.0, 3.0));
-        crack += 0.55 * smoothstep(0.022, 0.0, abs(cn2 - 0.5)) * smoothstep(0.50, 0.78, vnoise(wp * 0.33 + 4.0));
+        crack += 0.55 * (1.0 - smoothstep(0.0, 0.022, abs(cn2 - 0.5))) * smoothstep(0.50, 0.78, vnoise(wp * 0.33 + 4.0));
 
         vec3 iceN = normalize(vec3((n2 - 0.5) * 0.07, 1.0, (vnoise(wp * 1.9 + vec2(6.1, 2.4)) - 0.5) * 0.07));
         vec3 R = reflect(-V, iceN);
@@ -390,14 +390,18 @@ void main() {
 
 pub const SKY_VERTEX: &str = r#"#version 100
 attribute vec3 position;
-uniform mat4 Projection;
-uniform vec3 u_cam_pos;
+uniform vec3 u_cam_right;
+uniform vec3 u_cam_up;
+uniform vec3 u_cam_fwd;
+uniform float u_tan_half_fov;
+uniform float u_aspect;
 varying vec3 v_dir;
 void main() {
-    // Unit directions on a sphere that follows the camera. Depth test is off,
-    // so this always sits behind everything else.
-    v_dir = position;
-    gl_Position = Projection * vec4(position * 60.0 + u_cam_pos, 1.0);
+    // Reconstruct a view ray for every pixel. A clip-space quad covers the
+    // entire target even when looking up or rolling the camera.
+    v_dir = u_cam_fwd + u_cam_right * position.x * u_tan_half_fov * u_aspect
+                       + u_cam_up * position.y * u_tan_half_fov;
+    gl_Position = vec4(position.xy, 0.9999, 1.0);
 }
 "#;
 
@@ -488,7 +492,7 @@ void main() {
         c = mix(c, cloudCol, cl * fade * 0.66);
     }
 
-    c = mix(c, u_fog_cool * 0.9, smoothstep(0.0, -0.10, d.y));
+    c = mix(c, u_fog_cool * 0.9, (1.0 - smoothstep(-0.10, 0.0, d.y)));
 
     c = aces(c * u_exposure);
     c = pow(c, vec3(1.0 / 2.2));
@@ -542,18 +546,18 @@ float dendrite(float r, float ang, float seed, float pxRadius) {
     vec2 p = vec2(cos(aph), sin(aph)) * r;
     float w = clamp(1.05 / max(pxRadius, 1.0), 0.030, 0.150);
     float soft = w * 0.55;
-    float arm = smoothstep(w, soft, p.y) * smoothstep(1.0, 0.86, p.x);
+    float arm = (1.0 - smoothstep(soft, w, p.y)) * (1.0 - smoothstep(0.86, 1.0, p.x));
     arm *= smoothstep(0.02, 0.10, p.x);
     vec2 d = vec2(0.5, 0.8660254);
     vec2 b = p - vec2(0.46, 0.0);
     float t = dot(b, d);
     float perp = abs(b.x * d.y - b.y * d.x);
     float wt = w * 0.82;
-    float br = smoothstep(wt, wt * 0.55, perp) * smoothstep(0.0, 0.04, t) * smoothstep(0.28, 0.12, t);
+    float br = (1.0 - smoothstep(wt * 0.55, wt, perp)) * smoothstep(0.0, 0.04, t) * (1.0 - smoothstep(0.12, 0.28, t));
     b = p - vec2(0.70, 0.0);
     t = dot(b, d);
     perp = abs(b.x * d.y - b.y * d.x);
-    br = max(br, smoothstep(wt, wt * 0.55, perp) * smoothstep(0.0, 0.035, t) * smoothstep(0.19, 0.07, t));
+    br = max(br, (1.0 - smoothstep(wt * 0.55, wt, perp)) * smoothstep(0.0, 0.035, t) * (1.0 - smoothstep(0.07, 0.19, t)));
     return max(arm, br);
 }
 
@@ -574,9 +578,9 @@ void main() {
     // Soft, slightly irregular disc so flakes never look like stamped circles.
     float wob = 1.0 + 0.06 * sin(ang * 3.0 + seed * 17.0) + 0.035 * sin(ang * 5.0 - seed * 31.0);
     float rr = r * wob;
-    float disc = smoothstep(1.0, 0.10, rr);
+    float disc = (1.0 - smoothstep(0.10, 1.0, rr));
     disc *= disc;
-    float core = smoothstep(0.55, 0.0, rr);
+    float core = (1.0 - smoothstep(0.0, 0.55, rr));
 
     vec3 col = v_col.rgb;
     // How much of the flake resolves as a crystal: tiny or far flakes stay as
