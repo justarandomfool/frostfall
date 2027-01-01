@@ -60,6 +60,8 @@ uniform sampler2D u_shadow_map;
 uniform sampler2D u_reflection;
 uniform mat4 u_reflect_vp;
 uniform float u_reflect_enabled;
+uniform vec3 u_warm_pos;
+uniform vec3 u_warm_col;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -189,7 +191,22 @@ void main() {
     vec3 col;
 
     if (mat > 4.5) {
-        col = albedo * mix(2.8, 3.6, u_night);
+        float flick = 0.93 + 0.07 * sin(u_time * 6.7 + v_world.x * 1.9) * sin(u_time * 2.9 + v_world.z * 0.7 + 1.3);
+        if (mat < 5.25) {
+            // Cabin panes: fire-warm heart low in the glass, dimmer at the sill and head.
+            float px = v_uv.x;
+            float py = v_uv.y;
+            float rr = length(vec2((px - 0.5) * 1.05, (py - 0.36) * 1.25));
+            float heart = 1.0 - smoothstep(0.08, 0.78, rr);
+            float glow = 0.60 + 0.62 * heart;
+            col = albedo * mix(2.2, 4.6, u_night) * glow * flick;
+        } else if (mat < 5.75) {
+            // Lantern pane and eave icicles: steady emissive.
+            col = albedo * mix(2.3, 4.8, u_night) * flick;
+        } else {
+            // Animal eyeshine: dark glass by day, bright pinpoints in the dark.
+            col = albedo * mix(0.35, 5.5, u_night);
+        }
     } else if (mat > 3.5) {
         // ---------------- FROZEN LAKE AND FEN POOL ICE ----------------
         // uv.x = 0 for the lake sheet (with its wind-blown snow bank around the
@@ -320,6 +337,11 @@ void main() {
             // ---------------- ROCK / BARK ----------------
             float rn = fbm3(v_world.xz * 0.9 + vec2(v_world.y, v_world.y) * 0.55);
             albedo *= 0.72 + 0.56 * rn;
+            if (mat > 2.15) {
+                // Soft fur catches the cool ambient light on the unlit side.
+                snowMask = 0.0;
+                albedo *= 0.94 + 0.12 * vnoise(v_world.xz * 16.0 + v_world.y * 8.0);
+            }
             wrap = mix(0.10, 0.36, snowMask);
             specAmt = snowMask * 0.28;
             specPow = 18.0;
@@ -385,7 +407,17 @@ void main() {
                 lit += u_sun_col * (gl * tw * facing * sparkleAmt * shadow * litSide * 1.5);
             }
         }
+        if (mat > 2.15 && mat < 2.5) {
+            lit += albedo * vec3(0.12, 0.16, 0.24) * u_night;
+        }
         col = lit;
+        // Warm spill from the cabin windows and lantern, pooled on the snow
+        // and the logs around it during the night.
+        vec3 wd = u_warm_pos - v_world;
+        float wd2 = dot(wd, wd);
+        float watt = 1.0 / (1.0 + 0.30 * wd2 + 0.055 * wd2 * wd2);
+        float wndl = clamp(dot(N, wd * inversesqrt(wd2 + 0.0001)) * 0.72 + 0.28, 0.0, 1.0);
+        col += albedo * u_warm_col * watt * wndl;
     }
 
     col = apply_fog(col, v_world);
@@ -499,7 +531,7 @@ float star_layer(vec2 uv, float cells, float density, float seed) {
     float mag = (h - density) / (1.0 - density);
     float size = mix(0.035, 0.095, mag * mag);
     float tw = 0.78 + 0.22 * sin(u_time * (1.1 + 2.4 * mag) + h * 91.0);
-    return smoothstep(size, 0.0, d) * (0.30 + 0.70 * mag) * tw;
+    return (1.0 - smoothstep(0.0, size, d)) * (0.30 + 0.70 * mag) * tw;
 }
 
 vec3 night_sky(vec3 d, vec3 L, float h, float sd) {
@@ -526,7 +558,8 @@ vec3 night_sky(vec3 d, vec3 L, float h, float sd) {
     c += starCol * stars * starVis * 1.25;
 
     // Faint milky band across the sky.
-    float band = exp(-pow(dot(d, normalize(vec3(0.55, 0.35, -0.76))) / 0.17, 2.0));
+    float bandDist = dot(d, normalize(vec3(0.55, 0.35, -0.76))) / 0.17;
+    float band = exp(-bandDist * bandDist);
     float mw = fbm3(suv * 24.0 + vec2(3.0, 7.0));
     c += vec3(0.030, 0.042, 0.080) * band * smoothstep(0.32, 0.78, mw) * starVis;
 
@@ -888,6 +921,9 @@ uniform vec2 u_fog_texel;
 uniform vec2 u_texel;
 uniform float u_time;
 uniform float u_night;
+uniform sampler2D u_bloom;
+uniform vec2 u_bloom_texel;
+uniform float u_bloom_amt;
 
 float luma(vec3 c) {
     return dot(c, vec3(0.299, 0.587, 0.114));
@@ -954,6 +990,18 @@ void main() {
     fog /= 0.20 + 4.0 * 0.07 + 4.0 * 0.045 + 4.0 * 0.04;
     col = mix(col, fog.rgb, clamp(fog.a, 0.0, 1.0));
 
+    // Bloom: additive glow gathered from the bright parts of the scene (sun,
+    // moon, cabin panes, lantern, icicles, eyeshine and snow sparkle).
+    if (u_bloom_amt > 0.001) {
+        vec2 bt = u_bloom_texel * 0.6;
+        vec3 bl = texture2D(u_bloom, uv).rgb * 0.40
+            + (texture2D(u_bloom, uv + vec2(bt.x, 0.0)).rgb
+                + texture2D(u_bloom, uv - vec2(bt.x, 0.0)).rgb
+                + texture2D(u_bloom, uv + vec2(0.0, bt.y)).rgb
+                + texture2D(u_bloom, uv - vec2(0.0, bt.y)).rgb) * 0.15;
+        col += bl * u_bloom_amt;
+    }
+
     // Gentle split-tone grade: cool shadows, warm highlights.
     float l = luma(col);
     col = mix(col, col * vec3(0.94, 0.98, 1.07), (1.0 - smoothstep(0.0, 0.45, l)) * 0.5);
@@ -962,7 +1010,10 @@ void main() {
     col = (col - 0.5) * 1.05 + 0.5;
     col = mix(vec3(luma(col)), col, 1.06);
     // Night grade: cold moonlit blue cast with a whisper of lifted blacks.
-    col = mix(col, col * vec3(0.88, 0.95, 1.10) + vec3(0.004, 0.008, 0.018), u_night * 0.7);
+    // Warm highlights (cabin light, eyeshine) keep most of their warmth.
+    float warmth = clamp((col.r - col.b) * 1.6, 0.0, 1.0);
+    vec3 nightCast = col * vec3(0.88, 0.95, 1.10) + vec3(0.004, 0.008, 0.018);
+    col = mix(col, nightCast, u_night * 0.7 * (1.0 - 0.62 * warmth));
 
     // Vignette
     vec2 q = uv * 2.0 - 1.0;
@@ -974,6 +1025,49 @@ void main() {
     col += g * 0.012;
 
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"#;
+
+pub const BLOOM_PREFILTER_FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying vec2 v_uv;
+uniform sampler2D u_scene;
+uniform vec2 u_texel;
+uniform float u_threshold;
+
+vec3 tap(vec2 uv) {
+    vec3 c = texture2D(u_scene, uv).rgb;
+    float br = max(c.r, max(c.g, c.b));
+    float knee = 0.11;
+    float soft = clamp(br - u_threshold + knee, 0.0, 2.0 * knee);
+    soft = soft * soft / (4.0 * knee + 0.0001);
+    float contrib = max(soft, br - u_threshold) / max(br, 0.0001);
+    return c * contrib;
+}
+
+void main() {
+    // Four bilinear taps covering the 4x4 scene block behind each bloom texel:
+    // tiny bright highlights (sparkles, icicles) survive downsampling.
+    vec2 d = u_texel * 1.5;
+    vec3 c = tap(v_uv + vec2(-d.x, -d.y)) + tap(v_uv + vec2(d.x, -d.y))
+           + tap(v_uv + vec2(-d.x, d.y)) + tap(v_uv + vec2(d.x, d.y));
+    gl_FragColor = vec4(c * 0.25, 1.0);
+}
+"#;
+
+pub const BLOOM_BLUR_FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying vec2 v_uv;
+uniform sampler2D u_image;
+uniform vec2 u_dir;
+
+void main() {
+    vec3 c = texture2D(u_image, v_uv).rgb * 0.227027;
+    c += (texture2D(u_image, v_uv + u_dir * 1.384615).rgb
+        + texture2D(u_image, v_uv - u_dir * 1.384615).rgb) * 0.316216;
+    c += (texture2D(u_image, v_uv + u_dir * 3.230769).rgb
+        + texture2D(u_image, v_uv - u_dir * 3.230769).rgb) * 0.070270;
+    gl_FragColor = vec4(c, 1.0);
 }
 "#;
 

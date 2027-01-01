@@ -2304,7 +2304,7 @@ fn build_rocks_tile(tx: i32, tz: i32, seed: u32) -> (MeshData, Vec<Collider>) {
         }
     }
     // Scattered forest boulders, deterministic per tile.
-    let mut rng = Rng::new(tile_seed(tx, tz, seed) ^ 0x0b0d_1e5);
+    let mut rng = Rng::new(tile_seed(tx, tz, seed) ^ 0x00b0_d1e5);
     for _ in 0..7 {
         let x = rng.range(x0 + 2.0, x1 - 2.0);
         let z = rng.range(z0 + 2.0, z1 - 2.0);

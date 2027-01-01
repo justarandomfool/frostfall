@@ -93,7 +93,13 @@ script). They are not read by the game.
 
 ## Changelog
 
-### `v0.5.0` — Current release
+### `v0.5.1` — Current release
+- Closed the cabin roof and gables, adding rafters, snow rolls and icicles.
+- Added soft bloom, warm cabin lighting, richer night skies and procedural night wildlife.
+- Full-resolution rendering is now the default. Sustained frame rates below 58 FPS reduce the 3D render scale gradually, and sustained rates above 72 FPS restore it. The HUD stays sharp.
+- Corrected undefined shader operations for more consistent rendering across drivers.
+
+### `v0.5.0`
 - **New biome — Frostfen:** a frozen birch mire north of the cabin. A low bowl of
   wind-scoured frost and exposed peat around ice-locked pools (with snow drifts,
   cracks and reeds), frosted sedge tussocks and cattails, and ~75 downy birches
@@ -213,7 +219,7 @@ Grab the ready-to-play build from the [Releases page](https://github.com/justara
 ### Windows 10/11 x64
 - **`frostfall.exe`** — single self-contained executable.
   No installer, no asset files, no VC++ redistributable needed.
-- **`frostfall-v0.5.0-windows-x64.zip`** — the same exe plus this README.
+- **`frostfall-v0.5.1-windows-x64.zip`** — the same exe plus this README.
 
 Double-click `frostfall.exe`, click the window once to capture the mouse, and
 walk. The game hides the empty console window automatically when launched from
@@ -233,7 +239,7 @@ launch **Frostfall** from your menu or run `frostfall`.
 # one-time: make sure the Flathub remote exists so the Freedesktop runtime can be fetched
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 # install the bundle from this release and run it
-flatpak install --user ./frostfall-0.5.0-x86_64.flatpak
+flatpak install --user ./frostfall-0.5.1-x86_64.flatpak
 flatpak run io.github.justarandomfool.Frostfall
 ```
 After the first install, **Frostfall** also appears in your application menu
@@ -243,7 +249,7 @@ Flathub automatically.
 
 **Ubuntu / Debian / Linux Mint (`.deb`)**
 ```bash
-sudo apt install ./frostfall_0.5.0_amd64.deb
+sudo apt install ./frostfall_0.5.1_amd64.deb
 ```
 
 **Fedora / RHEL / Nobara (`.rpm`)**
@@ -251,7 +257,7 @@ sudo apt install ./frostfall_0.5.0_amd64.deb
 # runtime libraries (usually already present on a desktop install)
 sudo dnf install libX11 libXi mesa-libGL alsa-lib
 # install the downloaded package
-sudo dnf install ./frostfall-0.5.0-1.x86_64.rpm
+sudo dnf install ./frostfall-0.5.1-1.x86_64.rpm
 ```
 
 **CachyOS / Arch / Manjaro (`.pkg.tar.zst`)**
@@ -259,7 +265,7 @@ sudo dnf install ./frostfall-0.5.0-1.x86_64.rpm
 # runtime libraries
 sudo pacman -S --needed libx11 libxi mesa alsa-lib
 # install the downloaded package
-sudo pacman -U ./frostfall-0.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./frostfall-0.5.1-1-x86_64.pkg.tar.zst
 ```
 
 **Any distro, no root (portable tarball + `install.sh`)**
@@ -276,8 +282,8 @@ system-wide. The tarball layout is `frostfall`, `install.sh`,
 `frostfall.desktop`, `frostfall.svg`, `README.md`, `LICENSE`. From a clone you
 can also `cargo install --path .`.
 
-**Release files:** `frostfall_0.5.0_amd64.deb`, `frostfall-0.5.0-1.x86_64.rpm`,
-`frostfall-0.5.0-1.x86_64.pkg.tar.zst`, `frostfall-0.5.0-x86_64.flatpak`,
+**Release files:** `frostfall_0.5.1_amd64.deb`, `frostfall-0.5.1-1.x86_64.rpm`,
+`frostfall-0.5.1-1.x86_64.pkg.tar.zst`, `frostfall-0.5.1-x86_64.flatpak`,
 `frostfall-linux-x86_64.tar.gz`.
 
 ### Linux ARM64 (Raspberry Pi 4/5 64-bit, ARM laptops/servers, Asahi Linux)
@@ -357,6 +363,15 @@ in every direction.
 ---
 
 ## Benchmark (60 fps target)
+
+### v0.5.1 local measurements
+
+Intel UHD Graphics, full-quality rendering, 6-second spawn panoramas:
+113.8 FPS day and 97.8 FPS night at 1280x720. The night panorama at
+1920x1050 averaged 52.4 FPS. Interactive play can lower the 3D render scale
+after sustained low frame rates. These measurements used `--noconfig --nohud`
+and unlocked FPS. The MX330 has not been rebenchmarked for v0.5.1.
+
 
 ### v0.5.0 on the target laptop (MX330)
 

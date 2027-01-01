@@ -46,6 +46,73 @@ impl Builder {
                 .extend_from_slice(&[base, base + i as u16, base + i as u16 + 1]);
         }
     }
+    /// Quad with explicit per-vertex UVs (used by emissive panes, whose shader
+    /// reads `v_uv` as a gradient across the glass).
+    fn face_uv(&mut self, points: &[Vec3; 4], uvs: &[Vec2; 4], color: Vec3, material: f32) {
+        if self.mesh.vertices.len() + 4 > u16::MAX as usize {
+            return;
+        }
+        let n = (points[1] - points[0])
+            .cross(points[2] - points[0])
+            .normalize_or_zero();
+        let base = self.mesh.vertices.len() as u16;
+        let c = [
+            (color.x.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.y.clamp(0.0, 1.0) * 255.0) as u8,
+            (color.z.clamp(0.0, 1.0) * 255.0) as u8,
+            255,
+        ];
+        for (p, uv) in points.iter().zip(uvs.iter()) {
+            self.mesh.vertices.push(Vertex {
+                position: *p,
+                uv: *uv,
+                color: c,
+                normal: vec4(n.x, n.y, n.z, material),
+            });
+        }
+        self.mesh
+            .indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    /// Axis-aligned box whose front/back and side faces carry 0..1 UVs, for
+    /// glowing panes.
+    fn box_uv(&mut self, c: Vec3, h: Vec3, col: Vec3, mat: f32) {
+        let p = [
+            c + vec3(-h.x, -h.y, -h.z),
+            c + vec3(h.x, -h.y, -h.z),
+            c + vec3(h.x, h.y, -h.z),
+            c + vec3(-h.x, h.y, -h.z),
+            c + vec3(-h.x, -h.y, h.z),
+            c + vec3(h.x, -h.y, h.z),
+            c + vec3(h.x, h.y, h.z),
+            c + vec3(-h.x, h.y, h.z),
+        ];
+        let ux = [0.0f32, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0];
+        let vy = [0.0f32, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0];
+        let uz = [0.0f32, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let quad = |i0: usize, i1: usize, i2: usize, i3: usize, sideways: bool| {
+            let idx = [i0, i1, i2, i3];
+            let uv = idx.map(|i| {
+                if sideways {
+                    vec2(uz[i], vy[i])
+                } else {
+                    vec2(ux[i], vy[i])
+                }
+            });
+            ([p[i0], p[i1], p[i2], p[i3]], uv)
+        };
+        for (pts, uv) in [
+            quad(0, 3, 2, 1, false),
+            quad(4, 5, 6, 7, false),
+            quad(0, 4, 7, 3, true),
+            quad(1, 2, 6, 5, true),
+        ] {
+            self.face_uv(&pts, &uv, col, mat);
+        }
+        let flat = [vec2(0.5, 0.5); 4];
+        self.face_uv(&[p[3], p[7], p[6], p[2]], &flat, col, mat);
+        self.face_uv(&[p[0], p[1], p[5], p[4]], &flat, col, mat);
+    }
     fn box_at(&mut self, c: Vec3, h: Vec3, col: Vec3, mat: f32) {
         let p = [
             c + vec3(-h.x, -h.y, -h.z),
@@ -69,7 +136,14 @@ impl Builder {
         }
     }
     fn tube(&mut self, a: Vec3, b: Vec3, ra: f32, rb: f32, col: Vec3, sides: usize) {
+        self.tube_mat(a, b, ra, rb, col, sides, 2.0);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn tube_mat(&mut self, a: Vec3, b: Vec3, ra: f32, rb: f32, col: Vec3, sides: usize, mat: f32) {
         let axis = (b - a).normalize_or_zero();
+        if axis == Vec3::ZERO {
+            return;
+        }
         let u = axis
             .cross(if axis.y.abs() > 0.9 { Vec3::X } else { Vec3::Y })
             .normalize_or_zero();
@@ -79,9 +153,22 @@ impl Builder {
             let d = |j| u * angle(j).cos() + v * angle(j).sin();
             let p = d(i);
             let q = d(i + 1);
-            self.face(&[a + p * ra, a + q * ra, b + q * rb, b + p * rb], col, 2.0);
-            self.face(&[a, a + q * ra, a + p * ra], col, 2.0);
-            self.face(&[b, b + p * rb, b + q * rb], col, 2.0);
+            self.face(&[a + p * ra, a + q * ra, b + q * rb, b + p * rb], col, mat);
+            self.face(&[a, a + q * ra, a + p * ra], col, mat);
+            self.face(&[b, b + p * rb, b + q * rb], col, mat);
+        }
+    }
+    /// Closed slab: `top` is a quad wound counter-clockwise as seen from
+    /// outside, extruded by `drop` to form the opposite face and the four rim
+    /// faces, so the volume has an underside and edges and never shows through
+    /// when viewed from behind or below.
+    fn prism(&mut self, top: &[Vec3; 4], drop: Vec3, top_col: Vec3, bot_col: Vec3, rim: Vec3) {
+        let q: [Vec3; 4] = top.map(|p| p + drop);
+        self.face(top, top_col, 2.0);
+        self.face(&[q[3], q[2], q[1], q[0]], bot_col, 2.0);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            self.face(&[q[i], q[j], top[j], top[i]], rim, 2.0);
         }
     }
     pub fn footprint(&mut self, p: Vec3, yaw: f32, fade: f32) {
@@ -100,19 +187,33 @@ impl Builder {
 }
 
 /// The log cabin by the lake: the one hand-placed landmark of the valley.
+/// The roof is closed (snow top, timber underside, rim boards) and the gables
+/// are double-sided, so looking up under the eaves from any side shows solid
+/// materials instead of sky.
 pub fn cabin() -> Mesh {
     let mut b = Builder::new();
     let wood = world::srgb(0.34, 0.19, 0.10);
+    let underside = world::srgb(0.23, 0.15, 0.10);
     let dark = world::srgb(0.16, 0.10, 0.07);
-    let snow = world::srgb(0.88, 0.92, 0.98);
+    let snow = world::srgb(0.90, 0.94, 0.99);
+    let snow_rim = world::srgb(0.80, 0.86, 0.95);
+    let ice = world::srgb(0.42, 0.56, 0.72);
     let x = CABIN_X;
     let z = CABIN_Z;
     let y = world::ground_height(x, z) + 0.12;
     let at = |dx, dy, dz| vec3(x + dx, y + dy, z + dz);
+    // Height of the timber roof plane above the cabin origin at offset `dx`.
+    let roof_y = |dx: f32| 4.28 - 1.33 * dx.abs() / 2.85;
     b.box_at(
         at(0.0, 0.10, 0.0),
         vec3(2.55, 0.32, 2.15),
         world::srgb(0.30, 0.31, 0.34),
+        2.0,
+    );
+    b.box_at(
+        at(-1.20, 0.23, 2.30),
+        vec3(0.62, 0.09, 0.22),
+        world::srgb(0.34, 0.35, 0.38),
         2.0,
     );
     for i in 0..10 {
@@ -123,38 +224,136 @@ pub fn cabin() -> Mesh {
             2.0,
         );
     }
-    // Gable roof, with a thick layer of snow over each slope.
+    // Staggered log ends sticking out past each corner.
+    for i in 0..10 {
+        let ly = 0.49 + i as f32 * 0.26;
+        let tint = 0.84 + 0.10 * ((i + 1) % 3) as f32;
+        for sx in [-1.0f32, 1.0] {
+            for sz in [-1.0f32, 1.0] {
+                if i % 2 == 0 {
+                    b.box_at(
+                        at(sx * 2.45, ly, sz * 1.90),
+                        vec3(0.075, 0.112, 0.115),
+                        wood * tint,
+                        2.0,
+                    );
+                } else {
+                    b.box_at(
+                        at(sx * 2.30, ly, sz * 2.055),
+                        vec3(0.115, 0.112, 0.075),
+                        wood * tint,
+                        2.0,
+                    );
+                }
+            }
+        }
+    }
+    // Gable roof: two thick slabs. Each has a snow-covered top, a timber
+    // underside and rim faces around the whole perimeter.
     for side in [-1.0f32, 1.0] {
-        let a = at(0.0, 4.28, -2.42);
-        let c = at(0.0, 4.28, 2.42);
-        let d = at(side * 2.85, 2.95, 2.42);
-        let e = at(side * 2.85, 2.95, -2.42);
-        let pts = if side > 0.0 {
-            [a, c, d, e]
+        let half = 2.42f32;
+        let eave = 2.85f32;
+        let ridge_top = roof_y(0.0) + 0.14;
+        let eave_top = roof_y(eave) + 0.14;
+        let top = if side > 0.0 {
+            [
+                at(0.0, ridge_top, -half),
+                at(0.0, ridge_top, half),
+                at(side * eave, eave_top, half),
+                at(side * eave, eave_top, -half),
+            ]
         } else {
-            [a, e, d, c]
+            [
+                at(0.0, ridge_top, -half),
+                at(side * eave, eave_top, -half),
+                at(side * eave, eave_top, half),
+                at(0.0, ridge_top, half),
+            ]
         };
-        b.face(&pts, dark, 2.0);
-        let pts = pts.map(|p| p + Vec3::Y * 0.14);
-        b.face(&pts, snow, 2.0);
+        b.prism(&top, Vec3::Y * -0.20, snow, underside, snow_rim);
+        // Snow roll along the outer eave.
         b.box_at(
-            at(side * 2.78, 2.99, 0.0),
-            vec3(0.09, 0.15, 2.42),
+            at(side * 2.82, 3.04, 0.0),
+            vec3(0.11, 0.13, 2.43),
             snow,
             2.0,
         );
+        // Rafters showing under the overhang.
+        for rz in [-2.16f32, -1.08, 0.0, 1.08, 2.16] {
+            b.tube(
+                at(side * 0.35, roof_y(0.35) - 0.115, rz),
+                at(side * 2.80, roof_y(2.80) - 0.115, rz),
+                0.05,
+                0.045,
+                dark,
+                4,
+            );
+        }
     }
-    // Snow along the front eaves makes the roof readable from the path.
-    for side in [-1.0f32, 1.0] {
-        b.tube(
-            at(0.0, 4.35, 2.44),
-            at(side * 2.85, 3.05, 2.44),
-            0.10,
-            0.10,
-            snow,
-            8,
-        );
+    // Timber bargeboards close the front and back edges of both roof slabs.
+    for zs in [-1.0f32, 1.0] {
+        let z_in: f32 = zs * 2.42;
+        let z_out: f32 = zs * 2.50;
+        for side in [-1.0f32, 1.0] {
+            let xr = 0.0f32;
+            let xe: f32 = side * 2.85;
+            let (xmin, xmax) = (xr.min(xe), xr.max(xe));
+            let (zmin, zmax) = (z_in.min(z_out), z_in.max(z_out));
+            let top = [
+                at(xmin, roof_y(xmin) + 0.05, zmin),
+                at(xmin, roof_y(xmin) + 0.05, zmax),
+                at(xmax, roof_y(xmax) + 0.05, zmax),
+                at(xmax, roof_y(xmax) + 0.05, zmin),
+            ];
+            b.prism(&top, Vec3::Y * -0.25, dark, dark, dark);
+        }
     }
+    // Snow ridge cap and snow rolls along both eave edges.
+    b.tube(
+        at(0.0, 4.44, -2.46),
+        at(0.0, 4.44, 2.46),
+        0.135,
+        0.135,
+        snow,
+        8,
+    );
+    for zs in [-1.0f32, 1.0] {
+        for side in [-1.0f32, 1.0] {
+            b.tube(
+                at(0.0, 4.37, zs * 2.46),
+                at(side * 2.86, 3.07, zs * 2.46),
+                0.10,
+                0.10,
+                snow,
+                8,
+            );
+        }
+    }
+    // Icicles hanging from the snow-laden eaves, catching the light.
+    for zs in [-1.0f32, 1.0] {
+        for side in [-1.0f32, 1.0] {
+            for i in 0..11 {
+                let k = i as f32;
+                let t = (k + 0.5) / 11.0;
+                let ax = side * (0.25 + t * 2.55);
+                let jitter = ((k * 12.9898 + side * 4.7 + zs * 1.9).sin() * 43_758.547)
+                    .fract()
+                    .abs();
+                let len = 0.13 + 0.36 * jitter * jitter;
+                let ytop = 4.37 - (4.37 - 3.07) * (ax.abs() / 2.86) - 0.075;
+                b.tube_mat(
+                    at(ax, ytop, zs * 2.47),
+                    at(ax, ytop - len, zs * 2.47),
+                    0.023,
+                    0.003,
+                    ice,
+                    4,
+                    5.5,
+                );
+            }
+        }
+    }
+    // Dark gaps between the log courses on the front wall.
     for i in 0..9 {
         b.box_at(
             at(0.0, 0.62 + i as f32 * 0.26, 2.006),
@@ -163,23 +362,35 @@ pub fn cabin() -> Mesh {
             2.0,
         );
     }
+    // Double-sided gable triangles, filled down to the top log so no sliver
+    // of sky can show between wall and roof.
     for dz in [-2.0f32, 2.0] {
-        let a = at(-2.4, 3.0, dz);
-        let c = at(2.4, 3.0, dz);
-        let top = at(0.0, 4.18, dz);
+        let a = at(-2.4, 2.86, dz);
+        let c = at(2.4, 2.86, dz);
+        let top = at(0.0, 4.30, dz);
         if dz > 0.0 {
             b.face(&[a, c, top], wood, 2.0);
+            b.face(&[top, c, a], underside, 2.0);
         } else {
             b.face(&[c, a, top], wood, 2.0);
+            b.face(&[top, a, c], underside, 2.0);
         }
     }
+    // Stone chimney with a collar and a snow cap.
     b.box_at(
         at(1.35, 4.10, -0.70),
         vec3(0.28, 0.85, 0.28),
         world::srgb(0.28, 0.27, 0.27),
         2.0,
     );
-    b.box_at(at(1.35, 4.94, -0.70), vec3(0.36, 0.10, 0.36), snow, 2.0);
+    b.box_at(
+        at(1.35, 4.62, -0.70),
+        vec3(0.33, 0.06, 0.33),
+        world::srgb(0.23, 0.23, 0.25),
+        2.0,
+    );
+    b.box_at(at(1.35, 4.95, -0.70), vec3(0.37, 0.11, 0.37), snow, 2.0);
+    // Door, handle and worn stone step.
     b.box_at(at(-1.20, 1.42, 2.025), vec3(0.49, 1.13, 0.065), dark, 2.0);
     b.box_at(
         at(-0.88, 1.35, 2.12),
@@ -187,17 +398,30 @@ pub fn cabin() -> Mesh {
         vec3(0.42, 0.28, 0.10),
         2.0,
     );
+    // Warm windows: timber surround, glowing glass and muntin bars.
     for wx in [0.15f32, 1.50] {
         b.box_at(at(wx, 1.90, 2.06), vec3(0.52, 0.57, 0.07), dark, 2.0);
-        b.box_at(
+        b.box_uv(
             at(wx, 1.90, 2.14),
             vec3(0.43, 0.47, 0.025),
-            vec3(1.0, 0.46, 0.13),
+            vec3(1.0, 0.54, 0.21),
             5.0,
         );
         b.box_at(at(wx, 1.90, 2.18), vec3(0.025, 0.47, 0.025), dark, 2.0);
         b.box_at(at(wx, 1.90, 2.18), vec3(0.43, 0.025, 0.025), dark, 2.0);
+        b.box_at(at(wx, 1.295, 2.13), vec3(0.60, 0.045, 0.12), dark, 2.0);
     }
+    // Wall lantern beside the door: warm glowing pane in a timber frame.
+    let lx = -1.98;
+    b.box_at(at(lx, 2.36, 2.10), vec3(0.035, 0.035, 0.16), dark, 2.0);
+    b.box_at(at(lx, 2.26, 2.24), vec3(0.105, 0.028, 0.105), dark, 2.0);
+    b.box_at(at(lx, 2.00, 2.24), vec3(0.09, 0.026, 0.09), dark, 2.0);
+    b.box_uv(
+        at(lx, 2.13, 2.24),
+        vec3(0.07, 0.115, 0.07),
+        vec3(1.0, 0.62, 0.28),
+        5.5,
+    );
     b.mesh
 }
 
@@ -476,8 +700,237 @@ mod tests {
         assert_valid(&meadow);
         assert_valid(&fen);
         assert_valid(&birds(12.0));
+        assert_valid(&night_wildlife(12.0));
         let eye = vec3(0.0, 2.0, 0.0);
         assert_valid(&vapour(1.0, eye, -Vec3::Z, Vec3::X, Vec3::Y, 0.0));
         assert_valid(&vapour(1.0, eye, -Vec3::Z, Vec3::X, Vec3::Y, 1.0));
     }
+}
+
+impl Builder {
+    /// Smooth-shaded ellipsoid in a local horizontal frame.
+    fn ellipsoid(
+        &mut self,
+        center: Vec3,
+        right: Vec3,
+        forward: Vec3,
+        radii: Vec3,
+        col: Vec3,
+        mat: f32,
+    ) {
+        const LAT: usize = 7;
+        const LON: usize = 10;
+        if self.mesh.vertices.len() + (LAT + 1) * LON > u16::MAX as usize {
+            return;
+        }
+        let xaxis = -right;
+        let zaxis = forward;
+        let base = self.mesh.vertices.len() as u16;
+        let c = [
+            (col.x.clamp(0.0, 1.0) * 255.0) as u8,
+            (col.y.clamp(0.0, 1.0) * 255.0) as u8,
+            (col.z.clamp(0.0, 1.0) * 255.0) as u8,
+            255,
+        ];
+        for j in 0..=LAT {
+            let lat = (j as f32 / LAT as f32 - 0.5) * std::f32::consts::PI;
+            for i in 0..LON {
+                let a = i as f32 * std::f32::consts::TAU / LON as f32;
+                let d = vec3(lat.cos() * a.cos(), lat.sin(), lat.cos() * a.sin());
+                let p = center
+                    + xaxis * (d.x * radii.x)
+                    + Vec3::Y * (d.y * radii.y)
+                    + zaxis * (d.z * radii.z);
+                let n =
+                    (xaxis * (d.x / radii.x) + Vec3::Y * (d.y / radii.y) + zaxis * (d.z / radii.z))
+                        .normalize_or_zero();
+                self.mesh.vertices.push(Vertex {
+                    position: p,
+                    uv: vec2(0.5, 0.9),
+                    color: c,
+                    normal: vec4(n.x, n.y, n.z, mat),
+                });
+            }
+        }
+        for j in 0..LAT {
+            for i in 0..LON {
+                let a = base + (j * LON + i) as u16;
+                let b = base + (j * LON + (i + 1) % LON) as u16;
+                let c = base + ((j + 1) * LON + i) as u16;
+                let d = base + ((j + 1) * LON + (i + 1) % LON) as u16;
+                self.mesh.indices.extend_from_slice(&[a, c, d, a, d, b]);
+            }
+        }
+    }
+    fn deer(&mut self, x: f32, z: f32, yaw: f32, scale: f32, time: f32) {
+        let o = vec3(x, world::ground_height(x, z) - 0.03, z);
+        let r = vec3(yaw.cos(), 0.0, yaw.sin());
+        let f = vec3(yaw.sin(), 0.0, -yaw.cos());
+        let p = |x: f32, y: f32, z: f32| o + (r * x + Vec3::Y * y + f * z) * scale;
+        let fur = world::srgb(0.48, 0.34, 0.23);
+        let flank = world::srgb(0.60, 0.46, 0.32);
+        let cream = world::srgb(0.79, 0.70, 0.55);
+        let hoof = world::srgb(0.19, 0.15, 0.13);
+        self.ellipsoid(
+            p(0.0, 1.06, 0.0),
+            r,
+            f,
+            vec3(0.32, 0.40, 0.69) * scale,
+            fur,
+            2.0,
+        );
+        self.ellipsoid(
+            p(0.0, 1.11, -0.47),
+            r,
+            f,
+            vec3(0.29, 0.33, 0.25) * scale,
+            flank,
+            2.0,
+        );
+        self.ellipsoid(
+            p(0.0, 1.18, -0.68),
+            r,
+            f,
+            vec3(0.13, 0.17, 0.17) * scale,
+            cream,
+            2.0,
+        );
+        for side in [-1.0f32, 1.0] {
+            for front in [-1.0f32, 1.0] {
+                let hip = p(side * 0.19, 0.96, front * 0.39);
+                let knee = p(
+                    side * 0.19,
+                    0.48,
+                    front * 0.42 - if front < 0.0 { 0.10 } else { 0.0 },
+                );
+                let ankle = p(side * 0.19, 0.10, front * 0.43);
+                self.tube_mat(hip, knee, 0.105 * scale, 0.058 * scale, fur, 6, 2.25);
+                self.tube_mat(knee, ankle, 0.058 * scale, 0.038 * scale, flank, 6, 2.25);
+                self.ellipsoid(
+                    p(side * 0.19, 0.065, front * 0.43 + 0.035),
+                    r,
+                    f,
+                    vec3(0.057, 0.07, 0.10) * scale,
+                    hoof,
+                    2.0,
+                );
+            }
+        }
+        let nod = (time * 0.7 + x).sin() * 0.055;
+        let head = p(0.0, 1.66 + nod, 0.60);
+        self.tube_mat(
+            p(0.0, 1.15, 0.40),
+            head,
+            0.19 * scale,
+            0.13 * scale,
+            fur,
+            8,
+            2.0,
+        );
+        self.ellipsoid(head, r, f, vec3(0.17, 0.22, 0.29) * scale, flank, 2.25);
+        self.ellipsoid(
+            head + f * 0.23 * scale - Vec3::Y * 0.07 * scale,
+            r,
+            f,
+            vec3(0.12, 0.12, 0.18) * scale,
+            cream,
+            2.0,
+        );
+        self.ellipsoid(
+            head + f * 0.37 * scale - Vec3::Y * 0.04 * scale,
+            r,
+            f,
+            vec3(0.08, 0.065, 0.06) * scale,
+            hoof,
+            2.0,
+        );
+        for side in [-1.0f32, 1.0] {
+            let ear = head + r * side * 0.19 * scale + Vec3::Y * 0.15 * scale - f * 0.07 * scale;
+            self.ellipsoid(ear, r, f, vec3(0.12, 0.17, 0.075) * scale, fur, 2.25);
+            let eye = head + r * side * 0.153 * scale + f * 0.10 * scale + Vec3::Y * 0.045 * scale;
+            self.ellipsoid(
+                eye,
+                r,
+                f,
+                vec3(0.033, 0.042, 0.042) * scale,
+                vec3(0.65, 0.50, 0.25),
+                6.0,
+            );
+            if scale > 0.85 {
+                let root = head + r * side * 0.10 * scale + Vec3::Y * 0.14 * scale;
+                let fork =
+                    root + r * side * 0.17 * scale + Vec3::Y * 0.31 * scale - f * 0.10 * scale;
+                let tip =
+                    fork + r * side * 0.10 * scale + Vec3::Y * 0.28 * scale - f * 0.12 * scale;
+                self.tube_mat(root, fork, 0.042 * scale, 0.027 * scale, cream, 5, 2.25);
+                self.tube_mat(fork, tip, 0.027 * scale, 0.007 * scale, cream, 5, 2.25);
+                self.tube_mat(
+                    fork,
+                    fork + Vec3::Y * 0.21 * scale + f * 0.09 * scale,
+                    0.023 * scale,
+                    0.006 * scale,
+                    cream,
+                    5,
+                    2.0,
+                );
+            }
+        }
+    }
+    fn hare(&mut self, x: f32, z: f32, yaw: f32, time: f32) {
+        let o = vec3(x, world::ground_height(x, z) - 0.025, z);
+        let r = vec3(yaw.cos(), 0.0, yaw.sin());
+        let f = vec3(yaw.sin(), 0.0, -yaw.cos());
+        let fur = world::srgb(0.77, 0.78, 0.76);
+        let white = world::srgb(0.88, 0.89, 0.87);
+        self.ellipsoid(o + Vec3::Y * 0.24, r, f, vec3(0.17, 0.22, 0.29), fur, 2.25);
+        self.ellipsoid(
+            o - f * 0.25 + Vec3::Y * 0.27,
+            r,
+            f,
+            vec3(0.095, 0.10, 0.10),
+            white,
+            2.0,
+        );
+        let head = o + f * 0.23 + Vec3::Y * 0.39;
+        self.ellipsoid(head, r, f, vec3(0.13, 0.14, 0.15), white, 2.25);
+        for side in [-1.0f32, 1.0] {
+            let ear = head + r * side * 0.068 + Vec3::Y * 0.21
+                - f * (0.045 + 0.02 * (time * 1.8 + x).sin());
+            self.ellipsoid(ear, r, f, vec3(0.047, 0.17, 0.047), fur, 2.25);
+            self.ellipsoid(
+                ear + Vec3::Y * 0.10,
+                r,
+                f,
+                vec3(0.036, 0.064, 0.038),
+                world::srgb(0.28, 0.25, 0.25),
+                2.0,
+            );
+            self.ellipsoid(
+                head + r * side * 0.112 + f * 0.06,
+                r,
+                f,
+                vec3(0.025, 0.031, 0.029),
+                vec3(0.55, 0.43, 0.23),
+                6.0,
+            );
+            self.ellipsoid(
+                o + r * side * 0.11 + f * 0.10 + Vec3::Y * 0.07,
+                r,
+                f,
+                vec3(0.065, 0.06, 0.14),
+                white,
+                2.0,
+            );
+        }
+    }
+}
+
+/// Quiet wildlife near the cabin and meadow at night.
+pub fn night_wildlife(time: f32) -> Mesh {
+    let mut b = Builder::new();
+    b.deer(-7.0, -32.0, 0.65, 1.0, time);
+    b.deer(-9.1, -33.0, 0.35, 0.78, time + 1.0);
+    b.hare(8.3, -60.5, -0.8, time);
+    b.hare(1.8, -59.7, 0.6, time + 2.0);
+    b.mesh
 }

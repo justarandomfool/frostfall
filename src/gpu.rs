@@ -171,6 +171,8 @@ impl GpuWorld {
                         ("u_light_vp", Mat4),
                         ("u_shadow_texel", Float2),
                         ("u_shadow_strength", Float1),
+                        ("u_warm_pos", Float3),
+                        ("u_warm_col", Float3),
                         ("u_reflect_vp", Mat4),
                         ("u_reflect_enabled", Float1),
                     ],
@@ -368,6 +370,14 @@ impl GpuWorld {
         ]);
         u.extend_from_slice(&light_vp.to_cols_array());
         u.extend_from_slice(&[shadow_texel, shadow_texel, 0.94 - 0.18 * look.night]);
+        let warm_pos = vec3(
+            crate::scenery::CABIN_X + 0.55,
+            world::ground_height(crate::scenery::CABIN_X, crate::scenery::CABIN_Z) + 2.05,
+            crate::scenery::CABIN_Z + 3.10,
+        );
+        let warm = 5.5 * look.night;
+        u.extend_from_slice(&warm_pos.to_array());
+        u.extend_from_slice(&[warm, warm * 0.50, warm * 0.20]);
         u.extend_from_slice(&reflect_vp.to_cols_array());
         u.push(if reflect { 1.0 } else { 0.0 });
         let images = [shadow, reflection];

@@ -486,14 +486,23 @@ struct Renderer {
     mist_mat: Material,
     fog_mat: Material,
     post_mat: Material,
+    bloom_mat: Material,
+    bloom_blur_mat: Material,
     post_mesh: Mesh,
     shadow_rt: RenderTarget,
     scene_rt: RenderTarget,
     reflection_rt: RenderTarget,
     fog_rt: RenderTarget,
+    bloom_a: RenderTarget,
+    bloom_b: RenderTarget,
     scene_size: (u32, u32),
     full_size: (u32, u32),
     fog_size: (u32, u32),
+    bloom_size: (u32, u32),
+    render_scale: f32,
+    quality_seconds: f32,
+    quality_frames: u32,
+    quality_fast_seconds: f32,
     shadow_dim: f32,
     shadow_vp: Mat4,
     shadow_focus: Vec3,
@@ -590,6 +599,8 @@ impl Renderer {
                 ("u_light_vp", UniformType::Mat4),
                 ("u_shadow_texel", UniformType::Float2),
                 ("u_shadow_strength", UniformType::Float1),
+                ("u_warm_pos", UniformType::Float3),
+                ("u_warm_col", UniformType::Float3),
                 ("u_reflect_vp", UniformType::Mat4),
                 ("u_reflect_enabled", UniformType::Float1),
             ],
@@ -662,10 +673,29 @@ impl Renderer {
             vec![
                 ("u_texel", UniformType::Float2),
                 ("u_fog_texel", UniformType::Float2),
+                ("u_bloom_texel", UniformType::Float2),
+                ("u_bloom_amt", UniformType::Float1),
                 ("u_time", UniformType::Float1),
                 ("u_night", UniformType::Float1),
             ],
-            &["u_scene", "u_fog"],
+            &["u_scene", "u_fog", "u_bloom"],
+        );
+        let bloom_mat = make_material(
+            shaders::POST_VERTEX,
+            shaders::BLOOM_PREFILTER_FRAGMENT,
+            post_pipeline,
+            vec![
+                ("u_texel", UniformType::Float2),
+                ("u_threshold", UniformType::Float1),
+            ],
+            &["u_scene"],
+        );
+        let bloom_blur_mat = make_material(
+            shaders::POST_VERTEX,
+            shaders::BLOOM_BLUR_FRAGMENT,
+            post_pipeline,
+            vec![("u_dir", UniformType::Float2)],
+            &["u_image"],
         );
 
         // Packed-depth shadow map (2048^2) with a rotated 12-tap PCF disk: the
@@ -683,10 +713,13 @@ impl Renderer {
         shadow_rt.texture.set_filter(FilterMode::Nearest);
         let (pw, ph) = miniquad::window::screen_size();
         let (sw, sh) = ((pw as u32).max(16), (ph as u32).max(16));
-        let (w, h) = scene_dims(sw, sh);
+        let (w, h) = scene_dims(sw, sh, 1.0);
         let scene_rt = make_scene_rt(w, h);
         let (fw, fh) = fog_dims(sw, sh);
         let fog_rt = make_fog_rt(fw, fh);
+        let (bw, bh) = bloom_dims(sw, sh);
+        let bloom_a = make_bloom_rt(bw, bh);
+        let bloom_b = make_bloom_rt(bw, bh);
 
         eprintln!("[frostfall] OpenGL renderer: {}", gl_renderer_name());
         Renderer {
@@ -696,14 +729,23 @@ impl Renderer {
             mist_mat,
             fog_mat,
             post_mat,
+            bloom_mat,
+            bloom_blur_mat,
             post_mesh: build_post_mesh(),
             shadow_rt,
             scene_rt,
             reflection_rt: make_scene_rt((w / 3).max(16), (h / 3).max(16)),
             fog_rt,
+            bloom_a,
+            bloom_b,
             scene_size: (w, h),
             full_size: (sw, sh),
             fog_size: (fw, fh),
+            bloom_size: (bw, bh),
+            render_scale: 1.0,
+            quality_seconds: 0.0,
+            quality_frames: 0,
+            quality_fast_seconds: 0.0,
             shadow_dim,
             shadow_vp: Mat4::IDENTITY,
             shadow_focus: Vec3::ZERO,
@@ -711,15 +753,42 @@ impl Renderer {
         }
     }
 
-    /// `sw`/`sh` are the physical backbuffer pixels; the 3D scene target is
-    /// sized from them at `RENDER_SCALE` while the fog buffer is sized from the
-    /// full backbuffer.
+    // Adjust only after sustained frame-rate changes. Separate thresholds
+    // prevent repeated render-target allocations near the 60 FPS boundary.
+    fn adapt_quality(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 || dt > 0.5 {
+            return;
+        }
+        self.quality_seconds += dt;
+        self.quality_frames += 1;
+        if self.quality_seconds < 2.0 {
+            return;
+        }
+        let fps = self.quality_frames as f32 / self.quality_seconds;
+        if fps < 58.0 {
+            self.render_scale = (self.render_scale - 0.15).max(0.55);
+            self.quality_fast_seconds = 0.0;
+        } else if fps > 72.0 {
+            self.quality_fast_seconds += self.quality_seconds;
+            if self.quality_fast_seconds >= 8.0 {
+                self.render_scale = (self.render_scale + 0.15).min(1.0);
+                self.quality_fast_seconds = 0.0;
+            }
+        } else {
+            self.quality_fast_seconds = 0.0;
+        }
+        self.quality_seconds = 0.0;
+        self.quality_frames = 0;
+    }
+
+    /// The scene target follows the adaptive scale while fog and bloom use
+    /// their own fixed fractions of the physical backbuffer.
     fn ensure_scene_size(&mut self, sw: u32, sh: u32) {
-        if self.full_size == (sw, sh) {
+        if self.full_size == (sw, sh) && self.scene_size == scene_dims(sw, sh, self.render_scale) {
             return;
         }
         self.full_size = (sw, sh);
-        let (w, h) = scene_dims(sw, sh);
+        let (w, h) = scene_dims(sw, sh, self.render_scale);
         if self.scene_size != (w, h) {
             self.scene_rt = make_scene_rt(w, h);
             self.reflection_rt = make_scene_rt((w / 3).max(16), (h / 3).max(16));
@@ -730,18 +799,19 @@ impl Renderer {
             self.fog_rt = make_fog_rt(fw, fh);
             self.fog_size = (fw, fh);
         }
+        let (bw, bh) = bloom_dims(sw, sh);
+        if self.bloom_size != (bw, bh) {
+            self.bloom_a = make_bloom_rt(bw, bh);
+            self.bloom_b = make_bloom_rt(bw, bh);
+            self.bloom_size = (bw, bh);
+        }
     }
 }
 
-/// Fraction of the backbuffer resolution the 3D scene is rendered at before
-/// being upscaled in the post pass. The HUD, snowflakes and post effects still
-/// draw at native resolution.
-const RENDER_SCALE: f32 = 0.8;
-
-fn scene_dims(w: u32, h: u32) -> (u32, u32) {
+fn scene_dims(w: u32, h: u32, scale: f32) -> (u32, u32) {
     (
-        ((w as f32 * RENDER_SCALE).round() as u32).max(16),
-        ((h as f32 * RENDER_SCALE).round() as u32).max(16),
+        ((w as f32 * scale).round() as u32).max(16),
+        ((h as f32 * scale).round() as u32).max(16),
     )
 }
 
@@ -767,7 +837,27 @@ fn make_scene_rt(w: u32, h: u32) -> RenderTarget {
 
 /// Low-resolution target for the volumetric fog buffer: RGB holds fog colour,
 /// alpha holds opacity.
+/// Blur buffer for the bloom halo runs at a quarter of the backbuffer in each
+/// axis: broad soft glows need no more resolution and it stays nearly free
+/// even at 1080p.
+fn bloom_dims(w: u32, h: u32) -> (u32, u32) {
+    ((w / 4).max(16), (h / 4).max(16))
+}
+
 fn make_fog_rt(w: u32, h: u32) -> RenderTarget {
+    let rt = render_target_ex(
+        w.max(8),
+        h.max(8),
+        RenderTargetParams {
+            sample_count: 1,
+            depth: false,
+        },
+    );
+    rt.texture.set_filter(FilterMode::Linear);
+    rt
+}
+
+fn make_bloom_rt(w: u32, h: u32) -> RenderTarget {
     let rt = render_target_ex(
         w.max(8),
         h.max(8),
@@ -1155,6 +1245,14 @@ impl Game {
             vec2(1.0 / self.r.shadow_dim, 1.0 / self.r.shadow_dim),
         );
         wm.set_uniform("u_shadow_strength", 0.94 - 0.18 * self.look.night);
+        let warm_pos = vec3(
+            scenery::CABIN_X + 0.55,
+            world::ground_height(scenery::CABIN_X, scenery::CABIN_Z) + 2.05,
+            scenery::CABIN_Z + 3.10,
+        );
+        let warm = 5.5 * self.look.night;
+        wm.set_uniform("u_warm_pos", warm_pos);
+        wm.set_uniform("u_warm_col", vec3(1.0, 0.50, 0.20) * warm);
         wm.set_texture("u_shadow_map", self.r.shadow_rt.texture.clone());
         gl_use_material(&self.r.world_mat);
 
@@ -1270,6 +1368,10 @@ impl Game {
             let birds = scenery::birds(st);
             draw_mesh(&birds);
         }
+        if self.look.night > 0.1 && eye.distance(lake_c) < 100.0 {
+            let wildlife = scenery::night_wildlife(st);
+            draw_mesh(&wildlife);
+        }
         let mut tracks = scenery::Builder::new();
         for &(p, yaw, born) in &self.footprints {
             let age = (self.time - born) / 90.0;
@@ -1284,6 +1386,45 @@ impl Game {
         // flush the opaque 3D pass
         set_default_camera();
         gl_use_default_material();
+
+        // ---------------- Bloom (quarter resolution) ----------------
+        // Bright-pass and downsample the scene, blur it with two separable
+        // iterations, then let the post pass add it back as a soft halo.
+        {
+            let (bw, bh) = self.r.bloom_size;
+            let cam_a = Camera2D {
+                render_target: Some(self.r.bloom_a.clone()),
+                ..Default::default()
+            };
+            let cam_b = Camera2D {
+                render_target: Some(self.r.bloom_b.clone()),
+                ..Default::default()
+            };
+            set_camera(&cam_a);
+            let bm = &self.r.bloom_mat;
+            bm.set_texture("u_scene", self.r.scene_rt.texture.clone());
+            bm.set_uniform("u_texel", vec2(1.0 / rw as f32, 1.0 / rh as f32));
+            bm.set_uniform("u_threshold", 0.70 - 0.08 * self.look.night);
+            gl_use_material(bm);
+            draw_mesh(&self.r.post_mesh);
+            let blur = &self.r.bloom_blur_mat;
+            let hdir = vec2(1.0 / bw as f32, 0.0);
+            let vdir = vec2(0.0, 1.0 / bh as f32);
+            for _ in 0..2 {
+                set_camera(&cam_b);
+                blur.set_texture("u_image", self.r.bloom_a.texture.clone());
+                blur.set_uniform("u_dir", hdir);
+                gl_use_material(blur);
+                draw_mesh(&self.r.post_mesh);
+                set_camera(&cam_a);
+                blur.set_texture("u_image", self.r.bloom_b.texture.clone());
+                blur.set_uniform("u_dir", vdir);
+                gl_use_material(blur);
+                draw_mesh(&self.r.post_mesh);
+            }
+            set_default_camera();
+            gl_use_default_material();
+        }
 
         // ---------------- Volumetric fog (half resolution) ----------------
         // The scene's alpha channel holds the encoded distance of every opaque
@@ -1336,6 +1477,19 @@ impl Game {
                 1.0 / self.r.fog_size.1 as f32,
             ),
         );
+        self.r
+            .post_mat
+            .set_texture("u_bloom", self.r.bloom_a.texture.clone());
+        self.r.post_mat.set_uniform(
+            "u_bloom_texel",
+            vec2(
+                1.0 / self.r.bloom_size.0 as f32,
+                1.0 / self.r.bloom_size.1 as f32,
+            ),
+        );
+        self.r
+            .post_mat
+            .set_uniform("u_bloom_amt", 0.55 + 0.35 * self.look.night);
         self.r.post_mat.set_uniform("u_time", st);
         self.r.post_mat.set_uniform("u_night", self.look.night);
         gl_use_material(&self.r.post_mat);
@@ -1752,6 +1906,10 @@ async fn main() {
         }
 
         // -------- render --------
+        // Benchmarks and screenshots retain full quality for reproducibility.
+        if !headless_mode && game.time > 3.0 {
+            game.r.adapt_quality(raw_dt);
+        }
         game.render_scene();
         if !cli.hide_hud {
             set_default_camera();
