@@ -4,6 +4,7 @@
 //! sky, snowflakes, shaders) is generated from code at start-up. No asset files.
 
 mod audio;
+mod config;
 mod gpu;
 mod noise;
 mod scenery;
@@ -29,7 +30,7 @@ struct Cli {
     frames: u32,
     bench: Option<f32>,
     novsync: bool,
-    pose: Option<[f32; 4]>,
+    pose: Option<[f32; 5]>,
     seed: Option<u32>,
     fixed_time: Option<f32>,
     hide_hud: bool,
@@ -38,6 +39,9 @@ struct Cli {
     sound: bool,
     size: Option<(f32, f32)>,
     fullscreen: bool,
+    config: Option<String>,
+    noconfig: bool,
+    night: Option<bool>,
 }
 
 impl Cli {
@@ -63,6 +67,13 @@ impl Cli {
                     c.bench = args.get(i).and_then(|s| s.parse().ok()).or(Some(10.0));
                 }
                 "--novsync" => c.novsync = true,
+                "--night" => c.night = Some(true),
+                "--day" => c.night = Some(false),
+                "--config" => {
+                    i += 1;
+                    c.config = args.get(i).cloned();
+                }
+                "--noconfig" => c.noconfig = true,
                 "--pose" => {
                     i += 1;
                     let v: Vec<f32> = args
@@ -70,7 +81,9 @@ impl Cli {
                         .map(|s| s.split(',').filter_map(|t| t.trim().parse().ok()).collect())
                         .unwrap_or_default();
                     if v.len() >= 4 {
-                        c.pose = Some([v[0], v[1], v[2], v[3]]);
+                        // Optional fifth value lifts the eye above the ground
+                        // (handy for survey shots of the endless landscape).
+                        c.pose = Some([v[0], v[1], v[2], v[3], v.get(4).copied().unwrap_or(0.0)]);
                     }
                 }
                 "--seed" => {
@@ -104,10 +117,41 @@ impl Cli {
     }
 }
 
+/// Command line plus the settings file, resolved once and shared between
+/// `window_conf()` and `main()` (macroquad invokes both).
+struct Startup {
+    cli: Cli,
+    unlocked_fps: bool,
+    night_mode: bool,
+}
+
+fn startup() -> &'static Startup {
+    static STARTUP: std::sync::OnceLock<Startup> = std::sync::OnceLock::new();
+    STARTUP.get_or_init(|| {
+        let cli = Cli::from_env();
+        let headless = cli.shot.is_some() || cli.bench.is_some();
+        let path = config::resolve_path(cli.config.as_deref(), cli.noconfig);
+        let cfg = config::load(path.as_deref(), !headless);
+        // Flags override the config file; unlocked is the built-in default.
+        let unlocked_fps = if cli.novsync {
+            true
+        } else if cli.vsync {
+            false
+        } else {
+            cfg.unlocked_fps
+        };
+        let night_mode = cli.night.unwrap_or(cfg.night_mode);
+        Startup {
+            cli,
+            unlocked_fps,
+            night_mode,
+        }
+    })
+}
+
 fn window_conf() -> MqConf {
-    let cli = Cli::from_env();
-    // Unlocked by default. Pass --vsync to opt into display synchronization.
-    let novsync = !cli.vsync || cli.novsync;
+    let cli = &startup().cli;
+    let novsync = startup().unlocked_fps;
     let (ww, wh) = cli
         .size
         .map(|(w, h)| (w.max(64.0) as i32, h.max(64.0) as i32))
@@ -382,10 +426,12 @@ struct Look {
     fog_falloff: f32,
     fog_volume: f32,
     exposure: f32,
+    /// 0 = golden day, 1 = moonlit night (drives shader branches).
+    night: f32,
 }
 
 impl Look {
-    fn new() -> Look {
+    fn day() -> Look {
         Look {
             sun: world::sun_dir(),
             sun_col: vec3(2.45, 1.36, 0.68),
@@ -397,6 +443,38 @@ impl Look {
             fog_falloff: 1.0 / 75.0,
             fog_volume: 0.070,
             exposure: 0.92,
+            night: 0.0,
+        }
+    }
+
+    /// Direction towards the moon: ahead and to the right of the spawn view,
+    /// about 25 degrees above the northern horizon.
+    fn moon_dir() -> Vec3 {
+        vec3(0.30, 0.42, -0.86).normalize()
+    }
+
+    /// Moonlit polar night: silver-blue light, cold ambient, heavier mist.
+    fn night_look() -> Look {
+        Look {
+            sun: Look::moon_dir(),
+            sun_col: vec3(0.50, 0.60, 0.88) * 0.42,
+            sky_amb: vec3(0.032, 0.048, 0.088),
+            ground_amb: vec3(0.018, 0.025, 0.040),
+            fog_cool: vec3(0.028, 0.048, 0.100),
+            fog_warm: vec3(0.13, 0.18, 0.33),
+            fog_density: 0.0024,
+            fog_falloff: 1.0 / 75.0,
+            fog_volume: 0.090,
+            exposure: 1.0,
+            night: 1.0,
+        }
+    }
+
+    fn for_mode(night: bool) -> Look {
+        if night {
+            Look::night_look()
+        } else {
+            Look::day()
         }
     }
 }
@@ -508,6 +586,7 @@ impl Renderer {
                 ("u_fog_falloff", UniformType::Float1),
                 ("u_time", UniformType::Float1),
                 ("u_exposure", UniformType::Float1),
+                ("u_night", UniformType::Float1),
                 ("u_light_vp", UniformType::Mat4),
                 ("u_shadow_texel", UniformType::Float2),
                 ("u_shadow_strength", UniformType::Float1),
@@ -531,6 +610,7 @@ impl Renderer {
                 ("u_fog_warm", UniformType::Float3),
                 ("u_time", UniformType::Float1),
                 ("u_exposure", UniformType::Float1),
+                ("u_night", UniformType::Float1),
             ],
             &[],
         );
@@ -583,6 +663,7 @@ impl Renderer {
                 ("u_texel", UniformType::Float2),
                 ("u_fog_texel", UniformType::Float2),
                 ("u_time", UniformType::Float1),
+                ("u_night", UniformType::Float1),
             ],
             &["u_scene", "u_fog"],
         );
@@ -711,6 +792,8 @@ struct Player {
     bob_phase: f32,
     bob: f32,
     horizon_speed: f32,
+    /// Extra eye height in metres, set only by the `--pose` developer option.
+    pose_lift: f32,
 }
 
 struct MoveInput {
@@ -731,6 +814,7 @@ impl Player {
             bob_phase: 0.0,
             bob: 0.0,
             horizon_speed: 0.0,
+            pose_lift: 0.0,
         }
     }
 
@@ -755,7 +839,7 @@ impl Player {
     fn eye(&self) -> Vec3 {
         let bob_y = (self.bob_phase * 2.0).sin() * 0.042 * self.bob;
         let sway = self.bob_phase.sin() * 0.022 * self.bob;
-        self.pos + vec3(0.0, 1.70 + bob_y, 0.0) + self.right() * sway
+        self.pos + vec3(0.0, 1.70 + self.pose_lift + bob_y, 0.0) + self.right() * sway
     }
 
     /// Returns true when a footfall happens on this tick (for footsteps).
@@ -808,12 +892,6 @@ impl Player {
                 nz += dz / d * push;
             }
         }
-        let r = (nx * nx + nz * nz).sqrt();
-        if r > world::PLAY_RADIUS {
-            let s = world::PLAY_RADIUS / r;
-            nx *= s;
-            nz *= s;
-        }
         if dt > 1.0e-5 {
             self.vel.x = (nx - self.pos.x) / dt;
             self.vel.z = (nz - self.pos.z) / dt;
@@ -844,12 +922,12 @@ struct Game {
     r: Renderer,
     world: world::World,
     snow: snow::SnowSystem,
-    scenery: Mesh,
     gpu: gpu::GpuWorld,
     footprints: Vec<(Vec3, f32, f32)>,
     left_step: bool,
     player: Player,
     look: Look,
+    night: bool,
     seed: u32,
     time: f32,
     shader_time: f32,
@@ -861,37 +939,36 @@ struct Game {
     hint_time: f32,
     hide_hud: bool,
     audio: Option<audio::AudioBank>,
-    mute_toast: f32,
-    mute_toast_muted: bool,
+    toast_time: f32,
+    toast_label: &'static str,
     show_fps: bool,
 }
 
 impl Game {
-    fn new(seed: u32, hide_hud: bool) -> Game {
+    fn new(seed: u32, hide_hud: bool, night: bool) -> Game {
         let t0 = std::time::Instant::now();
         let w = world::World::build(seed);
         eprintln!(
-            "[frostfall] world seed {} built in {:.0} ms: {} trees, {} colliders, {} regions",
+            "[frostfall] world seed {} built in {:.0} ms: {} tiles, {} trees, {} colliders",
             seed,
             t0.elapsed().as_secs_f32() * 1000.0,
+            w.tiles.len(),
             w.tree_count,
-            w.colliders.len(),
-            w.regions.len()
+            w.colliders.len()
         );
         let player = Player::from_world(&w);
         let r = Renderer::new();
-        let scenery = scenery::build(seed);
-        let gpu = gpu::GpuWorld::new(&w, &scenery);
+        let gpu = gpu::GpuWorld::new(&w);
         Game {
             r,
             gpu,
             snow: snow::SnowSystem::new(seed),
-            scenery,
             footprints: Vec::new(),
             left_step: false,
             world: w,
             player,
-            look: Look::new(),
+            look: Look::for_mode(night),
+            night,
             seed,
             time: 0.0,
             shader_time: 0.0,
@@ -903,10 +980,24 @@ impl Game {
             hint_time: 0.0,
             hide_hud,
             audio: None,
-            mute_toast: 0.0,
-            mute_toast_muted: false,
+            toast_time: 0.0,
+            toast_label: "",
             show_fps: false,
         }
+    }
+
+    /// Current toast label (sound and day/night toggles share the top-centre
+    /// toast).
+    fn toast(&mut self, label: &'static str) {
+        self.toast_label = label;
+        self.toast_time = 2.0;
+    }
+
+    fn toggle_night(&mut self) {
+        self.night = !self.night;
+        self.look = Look::for_mode(self.night);
+        self.r.shadow_valid = false;
+        self.toast(if self.night { "NIGHT" } else { "DAY" });
     }
 
     fn regen(&mut self) {
@@ -914,14 +1005,14 @@ impl Game {
         let t0 = std::time::Instant::now();
         let w = world::World::build(new_seed);
         eprintln!(
-            "[frostfall] world seed {} built in {:.0} ms: {} trees",
+            "[frostfall] world seed {} built in {:.0} ms: {} trees, {} tiles",
             new_seed,
             t0.elapsed().as_secs_f32() * 1000.0,
-            w.tree_count
+            w.tree_count,
+            w.tiles.len()
         );
         self.gpu.destroy();
-        self.scenery = scenery::build(new_seed);
-        self.gpu = gpu::GpuWorld::new(&w, &self.scenery);
+        self.gpu = gpu::GpuWorld::new(&w);
         self.world = w;
         self.snow = snow::SnowSystem::new(new_seed);
         self.footprints.clear();
@@ -1006,7 +1097,8 @@ impl Game {
         )
         .length();
         if !self.r.shadow_valid || moved > 2.5 {
-            let light_vp = world::light_view_proj(focus, shadow_half, self.r.shadow_dim);
+            let light_vp =
+                world::light_view_proj_from(focus, shadow_half, self.r.shadow_dim, self.look.sun);
             self.r.shadow_vp = light_vp;
             self.r.shadow_focus = focus;
             self.r.shadow_valid = true;
@@ -1027,7 +1119,6 @@ impl Game {
             clear_background(WHITE);
             self.gpu.shadow(
                 self.r.shadow_rt.render_pass.raw_miniquad_id(),
-                &self.world,
                 focus,
                 light_vp,
             );
@@ -1057,12 +1148,13 @@ impl Game {
         wm.set_uniform("u_fog_falloff", self.look.fog_falloff);
         wm.set_uniform("u_time", st);
         wm.set_uniform("u_exposure", self.look.exposure);
+        wm.set_uniform("u_night", self.look.night);
         wm.set_uniform("u_light_vp", light_vp);
         wm.set_uniform(
             "u_shadow_texel",
             vec2(1.0 / self.r.shadow_dim, 1.0 / self.r.shadow_dim),
         );
-        wm.set_uniform("u_shadow_strength", 0.94f32);
+        wm.set_uniform("u_shadow_strength", 0.94 - 0.18 * self.look.night);
         wm.set_texture("u_shadow_map", self.r.shadow_rt.texture.clone());
         gl_use_material(&self.r.world_mat);
 
@@ -1101,7 +1193,6 @@ impl Game {
             let shadow = self.r.shadow_rt.texture.raw_miniquad_id();
             self.gpu.scene(
                 self.r.reflection_rt.render_pass.raw_miniquad_id(),
-                &self.world,
                 macroquad::camera::Camera::matrix(&reflection_cam),
                 eye,
                 fwd,
@@ -1150,6 +1241,7 @@ impl Game {
         self.r.sky_mat.set_uniform("u_fog_warm", self.look.fog_warm);
         self.r.sky_mat.set_uniform("u_time", st);
         self.r.sky_mat.set_uniform("u_exposure", self.look.exposure);
+        self.r.sky_mat.set_uniform("u_night", self.look.night);
         gl_use_material(&self.r.sky_mat);
         draw_mesh(&self.r.post_mesh);
 
@@ -1159,7 +1251,6 @@ impl Game {
         let reflection = self.r.reflection_rt.texture.raw_miniquad_id();
         self.gpu.scene(
             self.r.scene_rt.render_pass.raw_miniquad_id(),
-            &self.world,
             macroquad::camera::Camera::matrix(&scene_cam),
             eye,
             fwd,
@@ -1175,8 +1266,10 @@ impl Game {
             false,
         );
         gl_use_material(&self.r.world_mat);
-        let birds = scenery::birds(st);
-        draw_mesh(&birds);
+        if eye.distance(lake_c) < 240.0 {
+            let birds = scenery::birds(st);
+            draw_mesh(&birds);
+        }
         let mut tracks = scenery::Builder::new();
         for &(p, yaw, born) in &self.footprints {
             let age = (self.time - born) / 90.0;
@@ -1244,6 +1337,7 @@ impl Game {
             ),
         );
         self.r.post_mat.set_uniform("u_time", st);
+        self.r.post_mat.set_uniform("u_night", self.look.night);
         gl_use_material(&self.r.post_mat);
         draw_mesh(&self.r.post_mesh);
         gl_use_default_material();
@@ -1261,6 +1355,7 @@ impl Game {
             self.snow_dt,
             1.0,
             tan_half_fov,
+            self.look.night,
         );
         let snow_cam = Camera3D {
             position: eye,
@@ -1284,7 +1379,7 @@ impl Game {
             .set_texture("u_scene", self.r.scene_rt.texture.clone());
         gl_use_material(&self.r.snow_mat);
         draw_mesh(snow_mesh);
-        let vapour = scenery::vapour(st, eye, fwd, cam_right, cam_up);
+        let vapour = scenery::vapour(st, eye, fwd, cam_right, cam_up, self.look.night);
         self.r.mist_mat.set_uniform("u_cam_pos", eye);
         self.r
             .mist_mat
@@ -1380,7 +1475,7 @@ impl Game {
                 None => "sound: n/a",
             };
             let line1 = "WASD  walk    Shift  stride    Mouse  look".to_string();
-            let line2 = format!("M  {sound_state}    Esc  pause    F3  fps");
+            let line2 = format!("M  {sound_state}    N  night/day    Esc  pause    F3  fps");
             let line3 = "F11  fullscreen    R  new forest".to_string();
             let wide2 = format!("{line2}    {line3}");
             let size = px(19.0);
@@ -1400,18 +1495,14 @@ impl Game {
             }
         }
 
-        // sound toggle toast (top centre)
-        if self.mute_toast > 0.0 {
-            let t = self.mute_toast;
-            let fade_in = ((2.6 - t) / 0.35).clamp(0.0, 1.0);
-            let fade_out = (t / 0.7).clamp(0.0, 1.0);
+        // mode / sound toggle toast (top centre)
+        if self.toast_time > 0.0 {
+            let t = self.toast_time;
+            let fade_in = ((2.0 - t) / 0.35).clamp(0.0, 1.0);
+            let fade_out = (t / 0.6).clamp(0.0, 1.0);
             let a = fade_in.min(fade_out);
             if a > 0.01 {
-                let label = if self.mute_toast_muted {
-                    "SOUND OFF"
-                } else {
-                    "SOUND ON"
-                };
+                let label = self.toast_label;
                 let mut total = 0.0;
                 let size = px(20.0);
                 let spacing = 4.0 * s;
@@ -1482,9 +1573,10 @@ impl Game {
 async fn main() {
     #[cfg(windows)]
     windesk::hide_owned_console();
-    let cli = Cli::from_env();
+    let st = startup();
+    let cli = st.cli.clone();
     let seed = cli.seed.unwrap_or(20_261_230);
-    let mut game = Game::new(seed, cli.hide_hud);
+    let mut game = Game::new(seed, cli.hide_hud, st.night_mode);
     game.hide_hud = cli.hide_hud;
     #[cfg(windows)]
     windesk::set_window_icon();
@@ -1497,12 +1589,17 @@ async fn main() {
     game.audio = audio::AudioBank::load(!headless_mode || cli.sound).await;
 
     // initial pose override
-    if let Some([x, z, yaw_deg, pitch_deg]) = cli.pose {
+    if let Some([x, z, yaw_deg, pitch_deg, lift]) = cli.pose {
         game.player.pos.x = x;
         game.player.pos.z = z;
         game.player.pos.y = world::ground_height(x, z);
+        game.player.pose_lift = lift;
         game.player.yaw = yaw_deg.to_radians();
         game.player.pitch = pitch_deg.to_radians();
+        // Stream the world to the requested spot before the first frame.
+        game.world.teleport(x, z);
+        game.gpu.sync_all(&game.world);
+        game.r.shadow_valid = false;
     }
 
     if !headless_mode {
@@ -1542,8 +1639,8 @@ async fn main() {
             None => game.time,
         };
         game.snow_dt = dt;
-        if game.mute_toast > 0.0 {
-            game.mute_toast = (game.mute_toast - dt).max(0.0);
+        if game.toast_time > 0.0 {
+            game.toast_time = (game.toast_time - dt).max(0.0);
         }
 
         let sw = screen_width();
@@ -1552,7 +1649,7 @@ async fn main() {
         // -------- input & simulation --------
         if headless_mode {
             if cli.bench.is_some() {
-                if let Some([_, _, yaw0, pitch0]) = bench_pose {
+                if let Some([_, _, yaw0, pitch0, _]) = bench_pose {
                     // Hold the requested pose; optionally spin slowly to cover
                     // every direction from this vantage point.
                     if bench_spin {
@@ -1609,8 +1706,10 @@ async fn main() {
                 && let Some(bank) = game.audio.as_mut()
             {
                 let muted = bank.toggle_mute();
-                game.mute_toast = 2.6;
-                game.mute_toast_muted = muted;
+                game.toast(if muted { "SOUND OFF" } else { "SOUND ON" });
+            }
+            if is_key_pressed(KeyCode::N) {
+                game.toggle_night();
             }
             if game.paused {
                 if is_mouse_button_pressed(MouseButton::Left) && game.hint_time > 0.2 {
@@ -1641,6 +1740,15 @@ async fn main() {
                     }
                 }
             }
+        }
+
+        // -------- stream world tiles around the player --------
+        let tile = world::tile_of(game.player.pos.x, game.player.pos.z);
+        game.world.update(tile);
+        // Upload/evict a small slice of tiles each frame; a new tile in view
+        // means the shadow map needs refreshing too.
+        if game.gpu.sync(&game.world) {
+            game.r.shadow_valid = false;
         }
 
         // -------- render --------

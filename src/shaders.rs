@@ -52,6 +52,7 @@ uniform float u_fog_density;
 uniform float u_fog_falloff;
 uniform float u_time;
 uniform float u_exposure;
+uniform float u_night;
 uniform mat4 u_light_vp;
 uniform vec2 u_shadow_texel;
 uniform float u_shadow_strength;
@@ -135,6 +136,16 @@ vec3 tonemap(vec3 c) {
 vec3 sky_gradient(vec3 d, vec3 sunDir) {
     float h = clamp(d.y, 0.0, 1.0);
     float sd = max(dot(d, sunDir), 0.0);
+    if (u_night > 0.5) {
+        float az = dot(normalize(d.xz + vec2(0.00001, 0.0)), normalize(sunDir.xz + vec2(0.00001, 0.0)));
+        vec3 nzen = vec3(0.006, 0.012, 0.040);
+        vec3 nmid = vec3(0.018, 0.040, 0.105);
+        vec3 nhor = mix(vec3(0.045, 0.080, 0.170), vec3(0.16, 0.23, 0.42), pow(max(az, 0.0) * 0.5 + 0.5, 3.0));
+        vec3 nc = mix(nmid, nzen, smoothstep(0.10, 0.72, h));
+        nc = mix(nc, nhor, pow(1.0 - h, 4.5));
+        nc += vec3(0.45, 0.58, 0.90) * pow(sd, 10.0) * 0.14;
+        return nc;
+    }
     vec3 zen = vec3(0.032, 0.090, 0.29);
     vec3 mid = vec3(0.115, 0.26, 0.57);
     vec3 horWarm = vec3(1.15, 0.55, 0.21);
@@ -178,13 +189,17 @@ void main() {
     vec3 col;
 
     if (mat > 4.5) {
-        col = albedo * 2.8;
+        col = albedo * mix(2.8, 3.6, u_night);
     } else if (mat > 3.5) {
-        // ---------------- FROZEN LAKE ICE ----------------
+        // ---------------- FROZEN LAKE AND FEN POOL ICE ----------------
+        // uv.x = 0 for the lake sheet (with its wind-blown snow bank around the
+        // old ellipse), uv.x = 1 for fen pool ice, which keeps only the light
+        // patchy snow cover.
         vec2 wp = v_world.xz;
         float n1 = fbm3(wp * 0.30 + vec2(3.2, 8.1));
         float n2 = vnoise(wp * 1.9 + vec2(1.3, 7.7));
         float le = length(vec2((wp.x + 22.0) / 18.0, (wp.y + 42.0) / 12.5));
+        le = mix(le, -9.0, step(0.5, v_uv.x));
         float cover = smoothstep(0.86, 1.12, n1 * 1.2 + n2 * 0.24 + 0.10 * vnoise(wp * 0.8 + 5.0));
         cover = max(cover, smoothstep(0.74, 0.96, le + 0.16 * (n2 - 0.35)));
 
@@ -233,11 +248,32 @@ void main() {
         float needleFill = 0.0;
 
         if (mat < 0.5) {
-            // ---------------- SNOW GROUND ----------------
+            // ---------------- SNOW GROUND AND FEN BOG ----------------
+            // uv.x blends from snowfield (0) to exposed frozen bog (1): the
+            // bog keeps the snow's micro-relief but loses the bright wind
+            // streaks, glitter and mirror-like highlight.
+            float bog = clamp(v_uv.x, 0.0, 1.0);
             vec2 wp = v_world.xz;
             float d1 = fbm3(wp * 0.13 + vec2(1.7, 4.2));
             float d2 = vnoise(wp * 0.85 + vec2(9.3, 2.1));
-            albedo *= 0.82 + 0.26 * d1 + 0.07 * d2;
+            albedo *= mix(0.82 + 0.26 * d1, 0.86 + 0.24 * d1, bog) + 0.07 * d2 * (1.0 - 0.6 * bog);
+            // Frozen bog: pale frost pockets, dark fibrous peat and straw
+            // stubble add the fine detail the 2 m terrain mesh cannot carry.
+            float frost = 0.0;
+            if (bog > 0.002) {
+                float fm = fbm3(wp * 0.21 + vec2(6.3, 2.8));
+                float fm2 = vnoise(wp * 1.55 + vec2(2.2, 8.4));
+                frost = smoothstep(0.46, 0.70, fm + (fm2 - 0.5) * 0.22);
+                vec3 frostCol = vec3(0.42, 0.48, 0.56) * (0.88 + 0.20 * fm2);
+                albedo = mix(albedo, frostCol, bog * frost * 0.72);
+                float stubble = smoothstep(0.68, 0.88, vnoise(wp * 2.7 + vec2(4.1, 1.3)))
+                    * smoothstep(0.40, 0.62, fm);
+                albedo = mix(albedo, vec3(0.23, 0.17, 0.085), bog * stubble * 0.50);
+                // Frozen peat is rough and porous; a touch of blue skylight
+                // scattering keeps shaded banks from crushing to black next to
+                // the snow.
+                albedo += vec3(0.030, 0.038, 0.052) * bog * (1.0 - 0.45 * frost);
+            }
             // Cheap noise-derived normal perturbation: wind-packed ripples and
             // little drifts that catch the low sun.
             float gx = vnoise(wp * 0.42 + vec2(3.1, 8.7)) - 0.5;
@@ -252,12 +288,13 @@ void main() {
             float s1 = vnoise(vec2(wc * 0.22 - u_time * 0.55, wc2 * 0.95 + 2.0));
             float s2 = vnoise(vec2(wc * 0.09 - u_time * 0.33, wc2 * 0.42 + 7.0));
             float drift = smoothstep(0.54, 0.88, s1 * 0.62 + s2 * 0.48);
-            albedo += vec3(0.032, 0.032, 0.038) * drift * ao;
-            snowMask = 1.0;
-            wrap = 0.38;
-            specAmt = 0.26;
-            specPow = 22.0;
-            sparkleAmt = 1.0;
+            albedo += vec3(0.032, 0.032, 0.038) * drift * ao * (1.0 - bog);
+            float bare = bog * (1.0 - 0.62 * frost);
+            snowMask = clamp(1.0 - bare, 0.0, 1.0);
+            wrap = mix(0.38, 0.24, bare);
+            specAmt = mix(0.26, 0.06, bare);
+            specPow = mix(22.0, 15.0, bog);
+            sparkleAmt = clamp(1.0 - 0.86 * bare, 0.0, 1.0);
         } else if (mat < 1.5) {
             // ---------------- PINE FOLIAGE ----------------
             // Smooth snow caps over dark green needles. The snow amount is
@@ -414,6 +451,7 @@ uniform vec3 u_fog_cool;
 uniform vec3 u_fog_warm;
 uniform float u_time;
 uniform float u_exposure;
+uniform float u_night;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -447,38 +485,66 @@ vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
-void main() {
-    vec3 d = normalize(v_dir);
-    vec3 L = u_sun_dir;
-    float sd = max(dot(d, L), 0.0);
-    float h = clamp(d.y, 0.0, 1.0);
+// One layer of point stars on a jittered grid in (azimuth, elevation) space.
+float star_layer(vec2 uv, float cells, float density, float seed) {
+    vec2 g = uv * cells;
+    vec2 id = floor(g) + seed;
+    vec2 f = fract(g);
+    float h = hash21(id);
+    if (h < density) {
+        return 0.0;
+    }
+    vec2 pos = vec2(hash21(id + 3.17), hash21(id + 9.41)) * 0.70 + 0.15;
+    float d = length(f - pos);
+    float mag = (h - density) / (1.0 - density);
+    float size = mix(0.035, 0.095, mag * mag);
+    float tw = 0.78 + 0.22 * sin(u_time * (1.1 + 2.4 * mag) + h * 91.0);
+    return smoothstep(size, 0.0, d) * (0.30 + 0.70 * mag) * tw;
+}
+
+vec3 night_sky(vec3 d, vec3 L, float h, float sd) {
     vec2 dh = normalize(d.xz + vec2(0.00001, 0.0));
     vec2 lh = normalize(L.xz + vec2(0.00001, 0.0));
     float az = dot(dh, lh);
-
-    vec3 zen = vec3(0.020, 0.060, 0.22);
-    vec3 mid = vec3(0.080, 0.205, 0.50);
-    vec3 low = vec3(0.34, 0.43, 0.68);
-    vec3 horWarm = vec3(1.38, 0.60, 0.21);
-    vec3 horRose = vec3(0.82, 0.44, 0.47);
-    vec3 horCool = vec3(0.38, 0.37, 0.59);
-
+    vec3 zen = vec3(0.005, 0.010, 0.034);
+    vec3 mid = vec3(0.014, 0.032, 0.090);
+    vec3 low = vec3(0.038, 0.068, 0.150);
+    vec3 horMoon = vec3(0.20, 0.27, 0.46);
+    vec3 horCold = vec3(0.045, 0.075, 0.165);
     vec3 sky = mix(mid, zen, smoothstep(0.08, 0.70, h));
     sky = mix(low, sky, smoothstep(0.0, 0.22, h));
-
     float hz = pow(1.0 - h, 5.0);
-    vec3 horizon = mix(horCool, horRose, smoothstep(-0.25, 0.70, az));
-    horizon = mix(horizon, horWarm, pow(max(az, 0.0), 3.0) * 0.92);
+    vec3 horizon = mix(horCold, horMoon, pow(max(az, 0.0), 3.0));
     vec3 c = mix(sky, horizon, hz);
 
-    // forward scattering glow around the low sun
-    c += vec3(1.15, 0.55, 0.20) * (pow(sd, 14.0) * 0.42 + pow(sd, 80.0) * 0.85);
-    // sun disc
-    float disc = smoothstep(0.99935, 0.99982, sd);
-    c += vec3(1.0, 0.80, 0.50) * disc * 14.0;
-    c += vec3(1.0, 0.62, 0.30) * pow(sd, 420.0) * 2.5;
+    // Stars: two layers of point stars fading into the horizon haze.
+    vec2 suv = vec2(atan(d.x, d.z) * 0.15915494, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989);
+    float starVis = smoothstep(0.015, 0.22, d.y);
+    float stars = star_layer(suv, 130.0, 0.868, 11.0);
+    stars += 0.55 * star_layer(suv + vec2(0.37, 0.11), 235.0, 0.862, 37.0);
+    vec3 starCol = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.93, 0.82), hash21(floor(suv * 130.0)));
+    c += starCol * stars * starVis * 1.25;
 
-    // high thin cirrus
+    // Faint milky band across the sky.
+    float band = exp(-pow(dot(d, normalize(vec3(0.55, 0.35, -0.76))) / 0.17, 2.0));
+    float mw = fbm3(suv * 24.0 + vec2(3.0, 7.0));
+    c += vec3(0.030, 0.042, 0.080) * band * smoothstep(0.32, 0.78, mw) * starVis;
+
+    // Aurora curtains hanging along the northern sky.
+    float azim = atan(d.x, -d.z);
+    float el = asin(clamp(d.y, -1.0, 1.0));
+    float wob = 0.34 + 0.085 * vnoise(vec2(azim * 1.5 + u_time * 0.012, 2.0))
+              + 0.045 * vnoise(vec2(azim * 3.7 - u_time * 0.017, 7.0));
+    float edge = el - wob;
+    float curtain = smoothstep(-0.015, 0.02, edge) * exp(-max(edge, 0.0) * 4.6);
+    float rays = 0.35 + 0.65 * vnoise(vec2(azim * 22.0 + u_time * 0.045, el * 2.2 + 1.0));
+    float rays2 = 0.30 + 0.70 * vnoise(vec2(azim * 6.5 - u_time * 0.03, 4.2));
+    float aur = pow(max(curtain * rays * smoothstep(0.35, 0.85, rays2), 0.0), 1.25) * 0.55;
+    float north = smoothstep(-1.7, 0.1, azim) * (1.0 - smoothstep(1.3, 2.7, azim));
+    vec3 aurCol = mix(vec3(0.10, 0.85, 0.48), vec3(0.34, 0.26, 0.74), clamp(edge * 3.2, 0.0, 1.0));
+    c += aurCol * aur * north * 1.15;
+
+    // High thin night cirrus, lit faintly by the moon.
     if (d.y > 0.012) {
         vec2 cp = d.xz / (d.y + 0.11);
         cp = vec2(cp.x * 0.55 + cp.y * 0.25, cp.y * 1.35 - cp.x * 0.35);
@@ -487,9 +553,70 @@ void main() {
         float cl = smoothstep(0.50, 0.78, n * 0.72 + n2 * 0.34);
         float fade = smoothstep(0.02, 0.20, d.y) * (1.0 - smoothstep(0.55, 0.95, d.y) * 0.7);
         float lit = pow(max(dot(d, L), 0.0), 2.0);
-        vec3 cloudCol = mix(vec3(0.24, 0.22, 0.40), vec3(1.40, 0.58, 0.30), lit);
-        cloudCol += vec3(0.9, 0.5, 0.3) * pow(max(dot(d, L), 0.0), 12.0) * 1.8;
-        c = mix(c, cloudCol, cl * fade * 0.66);
+        vec3 cloudCol = mix(vec3(0.018, 0.026, 0.055), vec3(0.24, 0.32, 0.52), lit);
+        cloudCol += vec3(0.30, 0.40, 0.62) * pow(max(dot(d, L), 0.0), 12.0) * 0.9;
+        c = mix(c, cloudCol, cl * fade * 0.60);
+    }
+
+    // Moon disc with soft maria, plus a cold halo.
+    float disc = smoothstep(0.99955, 0.99980, sd);
+    vec3 moonN = normalize(cross(L, vec3(0.0, 1.0, 0.0)));
+    vec2 mp = vec2(dot(d, moonN), d.y) * 26.0;
+    float maria = 0.78 + 0.22 * vnoise(mp + vec2(4.0, 1.0));
+    vec3 moonCol = vec3(0.92, 0.95, 1.0) * (2.6 * mix(1.0, maria, disc));
+    c = mix(c, moonCol, disc);
+    c += vec3(0.42, 0.55, 0.88) * (pow(sd, 240.0) * 0.85 + pow(sd, 40.0) * 0.22 + pow(sd, 9.0) * 0.07);
+    return c;
+}
+
+void main() {
+    vec3 d = normalize(v_dir);
+    vec3 L = u_sun_dir;
+    float sd = max(dot(d, L), 0.0);
+    float h = clamp(d.y, 0.0, 1.0);
+    vec3 c;
+    if (u_night > 0.5) {
+        c = night_sky(d, L, h, sd);
+    } else {
+        vec2 dh = normalize(d.xz + vec2(0.00001, 0.0));
+        vec2 lh = normalize(L.xz + vec2(0.00001, 0.0));
+        float az = dot(dh, lh);
+
+        vec3 zen = vec3(0.020, 0.060, 0.22);
+        vec3 mid = vec3(0.080, 0.205, 0.50);
+        vec3 low = vec3(0.34, 0.43, 0.68);
+        vec3 horWarm = vec3(1.38, 0.60, 0.21);
+        vec3 horRose = vec3(0.82, 0.44, 0.47);
+        vec3 horCool = vec3(0.38, 0.37, 0.59);
+
+        vec3 sky = mix(mid, zen, smoothstep(0.08, 0.70, h));
+        sky = mix(low, sky, smoothstep(0.0, 0.22, h));
+
+        float hz = pow(1.0 - h, 5.0);
+        vec3 horizon = mix(horCool, horRose, smoothstep(-0.25, 0.70, az));
+        horizon = mix(horizon, horWarm, pow(max(az, 0.0), 3.0) * 0.92);
+        c = mix(sky, horizon, hz);
+
+        // forward scattering glow around the low sun
+        c += vec3(1.15, 0.55, 0.20) * (pow(sd, 14.0) * 0.42 + pow(sd, 80.0) * 0.85);
+        // sun disc
+        float disc = smoothstep(0.99935, 0.99982, sd);
+        c += vec3(1.0, 0.80, 0.50) * disc * 14.0;
+        c += vec3(1.0, 0.62, 0.30) * pow(sd, 420.0) * 2.5;
+
+        // high thin cirrus
+        if (d.y > 0.012) {
+            vec2 cp = d.xz / (d.y + 0.11);
+            cp = vec2(cp.x * 0.55 + cp.y * 0.25, cp.y * 1.35 - cp.x * 0.35);
+            float n = fbm3(cp * 0.9 + vec2(u_time * 0.006, 0.0));
+            float n2 = fbm3(cp * vec2(2.3, 3.6) + vec2(11.0, 4.0));
+            float cl = smoothstep(0.50, 0.78, n * 0.72 + n2 * 0.34);
+            float fade = smoothstep(0.02, 0.20, d.y) * (1.0 - smoothstep(0.55, 0.95, d.y) * 0.7);
+            float lit = pow(max(dot(d, L), 0.0), 2.0);
+            vec3 cloudCol = mix(vec3(0.24, 0.22, 0.40), vec3(1.40, 0.58, 0.30), lit);
+            cloudCol += vec3(0.9, 0.5, 0.3) * pow(max(dot(d, L), 0.0), 12.0) * 1.8;
+            c = mix(c, cloudCol, cl * fade * 0.66);
+        }
     }
 
     c = mix(c, u_fog_cool * 0.9, (1.0 - smoothstep(-0.10, 0.0, d.y)));
@@ -760,6 +887,7 @@ uniform sampler2D u_fog;
 uniform vec2 u_fog_texel;
 uniform vec2 u_texel;
 uniform float u_time;
+uniform float u_night;
 
 float luma(vec3 c) {
     return dot(c, vec3(0.299, 0.587, 0.114));
@@ -833,6 +961,8 @@ void main() {
     // A touch of contrast and saturation so the snow keeps its depth.
     col = (col - 0.5) * 1.05 + 0.5;
     col = mix(vec3(luma(col)), col, 1.06);
+    // Night grade: cold moonlit blue cast with a whisper of lifted blacks.
+    col = mix(col, col * vec3(0.88, 0.95, 1.10) + vec3(0.004, 0.008, 0.018), u_night * 0.7);
 
     // Vignette
     vec2 q = uv * 2.0 - 1.0;

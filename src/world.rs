@@ -1,15 +1,23 @@
-//! Procedural world generation: terrain, frozen lake, mountains, snowy pines,
-//! rocks. Everything is built at start-up from noise and a seed; no assets.
+//! Procedural world generation: streamed terrain tiles, frozen lake and fen
+//! pools, mountains, snowy pines and birches, rocks and colliders. Everything
+//! is built from noise and a seed on demand; no assets.
 
 use macroquad::prelude::*;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use crate::noise::*;
 
 /// Distinguishes the rolling valley-floor hills between regenerated forests.
 /// 0 keeps the default hills; the lake and mountain ring are unaffected.
 static HILL_SEED: AtomicU32 = AtomicU32::new(0);
+/// World seed for tiles and biome details.
+static WORLD_SEED: AtomicU32 = AtomicU32::new(20_261_230);
+/// Bumped on every rebuild so stray worker results are ignored.
+static EPOCH: AtomicU64 = AtomicU64::new(1);
 
 /// Direction *towards* the sun (not normalised on purpose: helper normalises).
 pub const SUN_RAW: Vec3 = Vec3::new(0.345, 0.180, -0.920);
@@ -25,16 +33,75 @@ pub const LAKE_RX: f32 = 18.0;
 pub const LAKE_RZ: f32 = 12.5;
 pub const LAKE_Y: f32 = -2.25;
 
-pub const TERRAIN_HALF: f32 = 168.0;
-pub const TERRAIN_CHUNKS: usize = 4;
+/// Streaming world tile side in metres. Tiles align to world coordinates so
+/// every tile (terrain, forest regions, rocks, scenery) can be built on its
+/// own from the seed and the tile coordinate, in any order.
+pub const TILE: f32 = 84.0;
+/// Forest region side (two regions fit in one tile).
+pub const REGION: f32 = 42.0;
 const CHUNK_STEP: f32 = 2.0;
 const CHUNK_CELLS: usize = 42; // 42 * 2.0 = 84m
-
-pub const PLAY_RADIUS: f32 = 86.0;
+/// Tiles loaded in every direction around the player's current tile (7x7).
+pub const VIEW_TILES: i32 = 3;
 
 /// The player wakes on the meadow path overlooking the frozen lake.
 pub const SPAWN_X: f32 = -3.0;
 pub const SPAWN_Z: f32 = -22.0;
+
+/// Frostfen: a frozen birch mire north of the cabin.
+pub const FEN_CX: f32 = 20.0;
+pub const FEN_CZ: f32 = -138.0;
+pub const FEN_RX: f32 = 60.0;
+pub const FEN_RZ: f32 = 58.0;
+/// Hub fen water table (ice surface of its pools).
+pub const FEN_Y: f32 = -1.10;
+
+/// Raw vertex/index data that can be built on a worker thread and uploaded to
+/// the GPU later. (macroquad's `Mesh` is not guaranteed to be `Send`.)
+#[derive(Default)]
+pub struct MeshData {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u16>,
+}
+
+impl MeshData {
+    pub fn into_mesh(self) -> Mesh {
+        Mesh {
+            vertices: self.vertices,
+            indices: self.indices,
+            texture: None,
+        }
+    }
+}
+
+#[inline]
+pub fn tile_of(x: f32, z: f32) -> (i32, i32) {
+    ((x / TILE).floor() as i32, (z / TILE).floor() as i32)
+}
+
+#[inline]
+pub fn tile_seed(tx: i32, tz: i32, seed: u32) -> u32 {
+    let h = (tx as u32)
+        .wrapping_mul(0x9e37_79b9)
+        .wrapping_add((tz as u32).wrapping_mul(0x85eb_ca6b));
+    hash_u32(h ^ hash_u32(seed.wrapping_add(0x2545_f491)))
+}
+
+#[inline]
+fn seed_shift(seed: u32) -> f32 {
+    (seed % 97) as f32 * 3.17 - 150.0
+}
+
+#[inline]
+fn set_world_seed(seed: u32) {
+    WORLD_SEED.store(seed, Relaxed);
+    HILL_SEED.store(seed ^ 20_261_230, Relaxed);
+}
+
+#[inline]
+pub fn world_seed() -> u32 {
+    WORLD_SEED.load(Relaxed)
+}
 
 #[inline]
 fn srgb_channel(c: f32) -> f32 {
@@ -67,8 +134,9 @@ pub fn lake_e(x: f32, z: f32) -> f32 {
     (dx * dx + dz * dz).sqrt()
 }
 
-/// Rolling snow valley floor, before the lake is carved and the mountains rise.
-pub fn base_height(x: f32, z: f32) -> f32 {
+/// Large-scale valley elevation (no medium hills). Also the base of the
+/// wild-fen water table.
+fn big_height(x: f32, z: f32) -> f32 {
     let s = HILL_SEED.load(Relaxed);
     let big = fbm2(
         x * 0.011 + 13.1,
@@ -78,6 +146,13 @@ pub fn base_height(x: f32, z: f32) -> f32 {
         0.5,
         11u32.wrapping_add(s),
     );
+    let r = (x * x + z * z).sqrt();
+    big * 4.0 + smoothstep(94.0, 215.0, r) * 7.5
+}
+
+/// Rolling snow valley floor, before biomes, the lake and the mountains.
+pub fn base_height(x: f32, z: f32) -> f32 {
+    let s = HILL_SEED.load(Relaxed);
     let med = fbm2(
         x * 0.042 + 3.0,
         z * 0.042 + 9.0,
@@ -86,10 +161,78 @@ pub fn base_height(x: f32, z: f32) -> f32 {
         0.5,
         23u32.wrapping_add(s),
     );
-    let mut h = big * 4.0 + med * 0.75;
+    big_height(x, z) + med * 0.75
+}
+
+// ---------------------------------------------------------------------------
+// Frostfen biome
+// ---------------------------------------------------------------------------
+
+/// Hub portion of the Frostfen (0..1): an organic ellipse of frozen mire that
+/// begins just north of the cabin clearing.
+pub fn hub_fen(x: f32, z: f32) -> f32 {
+    let dx = (x - FEN_CX) / FEN_RX;
+    let dz = (z - FEN_CZ) / FEN_RZ;
+    let e = (dx * dx + dz * dz).sqrt();
+    let wob = 0.16 * value_noise2(x * 0.030 + 1.3, z * 0.030 - 2.1, 0xF3A0)
+        + 0.07 * value_noise2(x * 0.085 - 4.0, z * 0.085 + 6.0, 0xF3A3);
+    (1.0 - smoothstep(0.70, 1.00, e + wob)).clamp(0.0, 1.0)
+}
+
+/// Wild fens: broad lowland patches scattered across the endless world.
+fn wild_fen(x: f32, z: f32) -> f32 {
+    let n = fbm2(x * 0.0040 + 17.3, z * 0.0040 - 8.1, 3, 2.0, 0.5, 0xF3B0);
+    let w = value_noise2(x * 0.026 + 2.0, z * 0.026 + 5.0, 0xF3B4) * 0.07;
+    smoothstep(0.08, 0.22, n + w)
+}
+
+/// Fen weight and its hub component at this point: the hub Frostfen plus wild
+/// fens scattered across the endless world beyond the valley.
+pub fn fen_sample(x: f32, z: f32) -> (f32, f32) {
+    let hub = hub_fen(x, z);
     let r = (x * x + z * z).sqrt();
-    h += smoothstep(94.0, 215.0, r) * 7.5;
-    h
+    if r < 260.0 {
+        return (hub, hub);
+    }
+    let wild = wild_fen(x, z) * smoothstep(260.0, 430.0, r);
+    (hub.max(wild), hub)
+}
+
+/// 0..1 fen biome weight: the hub Frostfen plus wild fens beyond the valley.
+pub fn fen_amount(x: f32, z: f32) -> f32 {
+    fen_sample(x, z).0
+}
+
+/// Water table from the hub weight: fixed for the hub mire, and following the
+/// lowland elevation for wild fens.
+fn fen_water_from(hub: f32, x: f32, z: f32) -> f32 {
+    let wild = big_height(x, z) - 1.25;
+    let hb = smoothstep(0.15, 0.70, hub);
+    wild + (FEN_Y - wild) * hb
+}
+
+/// 0..1 pool depth field inside fens (0 = dry bog or outside fen).
+fn fen_pool_from(fen: f32, x: f32, z: f32) -> f32 {
+    if fen < 0.40 {
+        return 0.0;
+    }
+    let gate = smoothstep(0.42, 0.85, fen);
+    let pn = fbm2(x * 0.036 + 7.1, z * 0.036 - 3.3, 2, 2.0, 0.5, 0xF3C0);
+    let w = value_noise2(x * 0.11 - 2.0, z * 0.11 + 4.0, 0xF3C4) * 0.05;
+    smoothstep(0.10, 0.40, pn + w) * gate
+}
+
+/// Fen bog surface after pool carving, as a blend target for [`height`].
+#[inline]
+fn fen_bog_from(fen: f32, x: f32, z: f32, water: f32) -> f32 {
+    let hum = fbm2(x * 0.085 + 3.0, z * 0.085 - 7.0, 2, 2.0, 0.5, 0xF3C1) * 0.26
+        + value_noise2(x * 0.31, z * 0.31, 0xF3C2) * 0.07;
+    // Low peat bank: the bog rises gently from the water table so pool shores
+    // slope into the ice instead of ending in a flat ledge.
+    let ground = (water + 0.22 + hum).max(water + 0.06);
+    let pool = fen_pool_from(fen, x, z);
+    let carve = smoothstep(0.04, 1.0, pool);
+    ground + ((water - 0.42) - ground) * carve
 }
 
 /// One piece of the mountain ridge skeleton: a crest or spur running between
@@ -615,9 +758,35 @@ fn mountains(x: f32, z: f32, r: f32) -> f32 {
     m
 }
 
-/// Full terrain height (valley, lake basin, mountains).
+/// Procedural mountain ranges for the endless world beyond the handcrafted
+/// valley: domain-warped ridged crests gated by a slow range mask so broad
+/// open valleys wind between the massifs.
+fn wild_mountains(x: f32, z: f32) -> f32 {
+    let wx = x + 120.0 * value_noise2(x * 0.0017 + 3.0, z * 0.0017 - 7.0, 501);
+    let wz = z + 120.0 * value_noise2(x * 0.0017 - 5.0, z * 0.0017 + 4.0, 509);
+    let range = fbm2(wx * 0.00095 + 1.3, wz * 0.00095 - 2.1, 3, 2.0, 0.5, 521);
+    let mask = smoothstep(-0.06, 0.30, range);
+    if mask <= 0.0 {
+        return 0.0;
+    }
+    let crest = ridged2(wx * 0.0021 + 0.7, wz * 0.0021 + 4.1, 4, 2.08, 0.5, 531);
+    let spires = ridged2(x * 0.0068 - 2.0, z * 0.0068 + 6.0, 3, 2.15, 0.5, 541);
+    let foothill = fbm2(x * 0.0075 + 2.0, z * 0.0075 - 1.0, 3, 2.0, 0.5, 551);
+    let crag = (spires - 0.45).max(0.0) * 78.0 * smoothstep(0.25, 0.8, crest);
+    let h = crest.powf(1.45) * 320.0 + crag + foothill * 6.0;
+    mask * h
+}
+
+/// Full terrain height (valley, fens, lake basin, mountains). Defined for
+/// every world coordinate so the landscape can continue forever.
 pub fn height(x: f32, z: f32) -> f32 {
     let mut h = base_height(x, z);
+    let (fen, hub) = fen_sample(x, z);
+    if fen > 0.001 {
+        let water = fen_water_from(hub, x, z);
+        let bog = fen_bog_from(fen, x, z, water);
+        h += (bog - h) * smoothstep(0.0, 1.0, fen);
+    }
     let e = lake_e(x, z);
     if e < 1.75 {
         let blend = 1.0 - smoothstep(1.05, 1.75, e);
@@ -630,23 +799,46 @@ pub fn height(x: f32, z: f32) -> f32 {
     h += value_noise2(x * 0.19, z * 0.19, 31) * 0.16 * drift;
     let r = (x * x + z * z).sqrt();
     if r > 130.0 {
-        h += mountains(x, z, r);
+        // The handcrafted ring frames the valley; further out it hands over to
+        // the endless procedural ranges.
+        let ring_fade = 1.0 - smoothstep(2250.0, 2980.0, r);
+        if r <= 3000.0 && ring_fade > 0.0 {
+            h += mountains(x, z, r) * ring_fade;
+        }
+        let wild_fade = smoothstep(2200.0, 3050.0, r);
+        if wild_fade > 0.0 {
+            h += wild_mountains(x, z) * wild_fade;
+        }
     }
     h
 }
 
-/// Height the player walks on (ice counts as ground over the lake).
+/// Height the player walks on (lake and fen pool ice count as ground).
 pub fn ground_height(x: f32, z: f32) -> f32 {
     let h = height(x, z);
-    if lake_e(x, z) < 0.985 {
-        h.max(LAKE_Y)
-    } else {
-        h
+    if lake_e(x, z) < 0.985 && h < LAKE_Y {
+        return LAKE_Y;
     }
+    let (fen, hub) = fen_sample(x, z);
+    if fen >= 0.40 && fen_pool_from(fen, x, z) > 0.0 {
+        let water = fen_water_from(hub, x, z);
+        if h < water {
+            return water;
+        }
+    }
+    h
 }
 
 pub fn on_ice(x: f32, z: f32) -> bool {
-    lake_e(x, z) < 0.86 && ground_height(x, z) <= LAKE_Y + 0.01
+    if lake_e(x, z) < 0.86 && ground_height(x, z) <= LAKE_Y + 0.01 {
+        return true;
+    }
+    let (fen, hub) = fen_sample(x, z);
+    if fen >= 0.40 && fen_pool_from(fen, x, z) > 0.0 {
+        let water = fen_water_from(hub, x, z);
+        return height(x, z) < water - 0.02;
+    }
+    false
 }
 
 fn terrain_normal(x: f32, z: f32) -> Vec3 {
@@ -676,6 +868,36 @@ fn snow_albedo(x: f32, z: f32) -> Vec3 {
     cool.lerp(bright, t)
 }
 
+/// Frostfen ground: wind-scoured frost, dark peat and frozen sedge patches.
+/// Kept to low frequencies so the 2 m terrain grid blends smoothly; the fine
+/// detail comes from the fragment shader.
+fn fen_albedo(x: f32, z: f32) -> Vec3 {
+    let n = fbm2(x * 0.036 + 1.0, z * 0.036 + 5.0, 2, 2.0, 0.5, 0xF3D0);
+    let fine = value_noise2(x * 0.145 - 3.0, z * 0.145 + 8.0, 0xF3D2);
+    let frost = srgb(0.66, 0.71, 0.78);
+    let peat = srgb(0.29, 0.27, 0.27);
+    let sedge = srgb(0.48, 0.40, 0.27);
+    let base = peat.lerp(frost, smoothstep(0.02, 0.56, n));
+    base.lerp(sedge, smoothstep(0.22, 0.80, fine) * 0.55)
+}
+
+/// How strongly the fen bog colour takes over from snow at a fen weight.
+#[inline]
+fn fen_weight_from(fen: f32) -> f32 {
+    smoothstep(0.04, 0.55, fen)
+}
+
+/// Ground vertex colour from a precomputed fen weight.
+fn ground_albedo_fen(x: f32, z: f32, fen: f32) -> Vec3 {
+    let shift = seed_shift(world_seed());
+    let snow = snow_albedo(x + shift, z - shift);
+    let t = fen_weight_from(fen);
+    if t <= 0.001 {
+        return snow;
+    }
+    snow.lerp(fen_albedo(x, z), t)
+}
+
 /// Indexed upward-facing triangle helper.
 fn push_tri_up(idx: &mut Vec<u16>, a: u16, b: u16, c: u16) {
     idx.push(a);
@@ -683,99 +905,185 @@ fn push_tri_up(idx: &mut Vec<u16>, a: u16, b: u16, c: u16) {
     idx.push(c);
 }
 
-pub struct Region {
+pub struct RegionData {
     pub center: Vec3,
     pub radius: f32,
-    pub near: Vec<Mesh>,
-    pub far: Vec<Mesh>,
+    pub near: Vec<MeshData>,
+    pub far: Vec<MeshData>,
 }
 
+#[derive(Clone, Copy)]
 pub struct Collider {
     pub x: f32,
     pub z: f32,
     pub r: f32,
 }
 
-pub struct World {
-    pub terrain: Vec<(Mesh, Vec3, f32)>,
-    pub regions: Vec<Region>,
-    pub mountains: Mesh,
-    pub ice: Mesh,
-    pub rocks: Mesh,
+/// Everything one 84 m world tile contributes to the scene. Built on a worker
+/// thread from the seed and the tile coordinate alone, then uploaded to the GPU
+/// on the main thread.
+pub struct TileData {
+    pub terrain: Vec<(MeshData, Vec3, f32)>,
+    pub regions: Vec<RegionData>,
+    /// Boulders and undergrowth (material 2).
+    pub decor: MeshData,
+    pub decor_center: Vec3,
+    pub decor_radius: f32,
+    /// Frozen lake sheet (hub tile) and fen pool ice.
+    pub ice: MeshData,
+    pub ice_center: Vec3,
+    pub ice_radius: f32,
     pub colliders: Vec<Collider>,
-    pub spawn: Vec3,
     pub tree_count: usize,
 }
 
 // ---------------------------------------------------------------------------
-// Terrain
+// Terrain and ice
 // ---------------------------------------------------------------------------
 
-fn build_terrain(seed_shift: f32) -> Vec<(Mesh, Vec3, f32)> {
-    let mut chunks = Vec::with_capacity(TERRAIN_CHUNKS * TERRAIN_CHUNKS);
+/// Terrain vertices, heat-baked normals and AO for one tile (single 84 m
+/// chunk), plus the ice sheet covering the fen pools inside it (and the hub
+/// lake ellipse when this is the lake's tile).
+fn build_terrain_tile(
+    tx: i32,
+    tz: i32,
+    seed: u32,
+) -> (Vec<(MeshData, Vec3, f32)>, MeshData, Vec3, f32) {
+    let _ = seed;
+    let x0 = tx as f32 * TILE;
+    let z0 = tz as f32 * TILE;
     let n = CHUNK_CELLS + 1;
-    for cz in 0..TERRAIN_CHUNKS {
-        for cx in 0..TERRAIN_CHUNKS {
-            let x0 = -TERRAIN_HALF + cx as f32 * CHUNK_CELLS as f32 * CHUNK_STEP;
-            let z0 = -TERRAIN_HALF + cz as f32 * CHUNK_CELLS as f32 * CHUNK_STEP;
-            let mut verts = Vec::with_capacity(n * n);
-            let mut idx = Vec::with_capacity(CHUNK_CELLS * CHUNK_CELLS * 6);
-            let mut ymin = f32::MAX;
-            let mut ymax = f32::MIN;
-            for j in 0..n {
-                for i in 0..n {
-                    let x = x0 + i as f32 * CHUNK_STEP;
-                    let z = z0 + j as f32 * CHUNK_STEP;
-                    let y = height(x, z);
-                    ymin = ymin.min(y);
-                    ymax = ymax.max(y);
-                    let nrm = terrain_normal(x, z);
-                    let ao = terrain_ao(x, z);
-                    let albedo = snow_albedo(x + seed_shift, z - seed_shift);
-                    verts.push(Vertex {
-                        position: vec3(x, y, z),
-                        uv: vec2(1.0, ao),
-                        color: col8(albedo),
-                        normal: vec4(nrm.x, nrm.y, nrm.z, 0.0),
-                    });
+    let mut verts = Vec::with_capacity(n * n);
+    let mut idx = Vec::with_capacity(CHUNK_CELLS * CHUNK_CELLS * 6);
+    let mut hv = vec![0.0f32; n * n];
+    let mut ice_y = vec![f32::NAN; n * n];
+    let mut ymin = f32::MAX;
+    let mut ymax = f32::MIN;
+    for j in 0..n {
+        for i in 0..n {
+            let x = x0 + i as f32 * CHUNK_STEP;
+            let z = z0 + j as f32 * CHUNK_STEP;
+            let y = height(x, z);
+            hv[j * n + i] = y;
+            ymin = ymin.min(y);
+            ymax = ymax.max(y);
+            let nrm = terrain_normal(x, z);
+            let ao = terrain_ao(x, z);
+            let (fen, hub) = fen_sample(x, z);
+            let albedo = ground_albedo_fen(x, z, fen);
+            verts.push(Vertex {
+                position: vec3(x, y, z),
+                // uv.x carries the fen weight: 0 = snow, 1 = exposed bog.
+                uv: vec2(fen_weight_from(fen), ao),
+                color: col8(albedo),
+                normal: vec4(nrm.x, nrm.y, nrm.z, 0.0),
+            });
+            if fen >= 0.40 && fen_pool_from(fen, x, z) > 0.0 {
+                let water = fen_water_from(hub, x, z);
+                if y < water - 0.015 {
+                    ice_y[j * n + i] = water;
                 }
             }
-            for j in 0..CHUNK_CELLS {
-                for i in 0..CHUNK_CELLS {
-                    let a = (j * n + i) as u16;
-                    let b = a + 1;
-                    let c = (j * n + i + n) as u16;
-                    let d = c + 1;
-                    // A=(i,j), B=(i+1,j), C=(i,j+1), D=(i+1,j+1) -> CCW up
-                    push_tri_up(&mut idx, a, d, b);
-                    push_tri_up(&mut idx, a, c, d);
-                }
-            }
-            let mid_x = x0 + CHUNK_CELLS as f32 * CHUNK_STEP * 0.5;
-            let mid_z = z0 + CHUNK_CELLS as f32 * CHUNK_STEP * 0.5;
-            let mid_y = (ymin + ymax) * 0.5;
-            let half = CHUNK_CELLS as f32 * CHUNK_STEP * 0.5;
-            let radius =
-                (half * half * 2.0 + (ymax - ymin) * 0.5 * (ymax - ymin) * 0.5).sqrt() + 0.5;
-            chunks.push((
-                Mesh {
-                    vertices: verts,
-                    indices: idx,
-                    texture: None,
-                },
-                vec3(mid_x, mid_y, mid_z),
-                radius,
-            ));
         }
     }
-    chunks
+    for j in 0..CHUNK_CELLS {
+        for i in 0..CHUNK_CELLS {
+            let a = (j * n + i) as u16;
+            let b = a + 1;
+            let c = (j * n + i + n) as u16;
+            let d = c + 1;
+            // A=(i,j), B=(i+1,j), C=(i,j+1), D=(i+1,j+1) -> CCW up
+            push_tri_up(&mut idx, a, d, b);
+            push_tri_up(&mut idx, a, c, d);
+        }
+    }
+    let mid_x = x0 + CHUNK_CELLS as f32 * CHUNK_STEP * 0.5;
+    let mid_z = z0 + CHUNK_CELLS as f32 * CHUNK_STEP * 0.5;
+    let mid_y = (ymin + ymax) * 0.5;
+    let half = CHUNK_CELLS as f32 * CHUNK_STEP * 0.5;
+    let radius = (half * half * 2.0 + (ymax - ymin) * 0.5 * (ymax - ymin) * 0.5).sqrt() + 0.5;
+    let terrain = vec![(
+        MeshData {
+            vertices: verts,
+            indices: idx,
+        },
+        vec3(mid_x, mid_y, mid_z),
+        radius,
+    )];
+
+    // Ice sheet for fen pools: a quad per grid cell that touches submerged
+    // ground. Fully submerged corners sit on the water table, bank corners
+    // ride just above the terrain so the ice tucks into the shore.
+    let mut iv: Vec<Vertex> = Vec::new();
+    let mut ii: Vec<u16> = Vec::new();
+    let ice_vert = |x: f32, y: f32, z: f32| Vertex {
+        position: vec3(x, y, z),
+        uv: vec2(1.0, 1.0),
+        color: col8(vec3(0.1, 0.2, 0.3)),
+        normal: vec4(0.0, 1.0, 0.0, 4.0),
+    };
+    for j in 0..CHUNK_CELLS {
+        for i in 0..CHUNK_CELLS {
+            let cs = [
+                j * n + i,
+                j * n + i + 1,
+                (j + 1) * n + i,
+                (j + 1) * n + i + 1,
+            ];
+            if !cs.iter().any(|&c| ice_y[c].is_finite()) {
+                continue;
+            }
+            if iv.len() + 4 > u16::MAX as usize {
+                continue;
+            }
+            let base = iv.len() as u16;
+            // Bank corners tuck just under the water plane so the ice sheet
+            // meets the sloping shore along the terrain line instead of
+            // spreading a pale wedge across the bog.
+            let mut w_ref = 0.0f32;
+            let mut w_n = 0usize;
+            for &c in &cs {
+                if ice_y[c].is_finite() {
+                    w_ref += ice_y[c];
+                    w_n += 1;
+                }
+            }
+            w_ref /= w_n.max(1) as f32;
+            for &c in &cs {
+                let ci = (c % n) as f32;
+                let cj = (c / n) as f32;
+                let x = x0 + ci * CHUNK_STEP;
+                let z = z0 + cj * CHUNK_STEP;
+                let y = if ice_y[c].is_finite() {
+                    ice_y[c]
+                } else {
+                    w_ref - 0.025
+                };
+                iv.push(ice_vert(x, y, z));
+            }
+            push_tri_up(&mut ii, base, base + 3, base + 1);
+            push_tri_up(&mut ii, base, base + 2, base + 3);
+        }
+    }
+    if (tx, tz) == tile_of(LAKE_CX, LAKE_CZ) {
+        append_lake_ice(&mut iv, &mut ii);
+    }
+    let ice = MeshData {
+        vertices: iv,
+        indices: ii,
+    };
+    let ice_center = vec3(mid_x, mid_y, mid_z);
+    let ice_radius =
+        (half * half * 2.0 + ((ymax - ymin) * 0.5 + 4.0) * ((ymax - ymin) * 0.5 + 4.0)).sqrt()
+            + 6.0;
+    (terrain, ice, ice_center, ice_radius)
 }
 
 // ---------------------------------------------------------------------------
 // Far mountains
 // ---------------------------------------------------------------------------
 
-fn build_mountains(seed_shift: f32) -> Mesh {
+fn build_mountains(seed_shift: f32) -> MeshData {
     const RINGS: usize = 112;
     const SEGS: usize = 288;
     const R0: f32 = 138.0;
@@ -854,10 +1162,9 @@ fn build_mountains(seed_shift: f32) -> Mesh {
             push_tri_up(&mut idx, a, c, b);
         }
     }
-    Mesh {
+    MeshData {
         vertices: verts,
         indices: idx,
-        texture: None,
     }
 }
 
@@ -865,53 +1172,41 @@ fn build_mountains(seed_shift: f32) -> Mesh {
 // Ice sheet
 // ---------------------------------------------------------------------------
 
-fn build_ice() -> Mesh {
+/// Appends the smooth elliptical sheet of the hub frozen lake to an ice mesh.
+fn append_lake_ice(verts: &mut Vec<Vertex>, idx: &mut Vec<u16>) {
     const RINGS: usize = 7;
     const SEGS: usize = 44;
-    let mut verts = Vec::with_capacity(1 + RINGS * SEGS);
-    let mut idx = Vec::with_capacity(SEGS * 3 + RINGS * SEGS * 6);
-    verts.push(Vertex {
-        position: vec3(LAKE_CX, LAKE_Y, LAKE_CZ),
+    let base = verts.len() as u16;
+    let mk = |x: f32, z: f32| Vertex {
+        position: vec3(x, LAKE_Y, z),
         uv: vec2(0.0, 1.0),
         color: col8(vec3(0.1, 0.2, 0.3)),
         normal: vec4(0.0, 1.0, 0.0, 4.0),
-    });
+    };
+    verts.push(mk(LAKE_CX, LAKE_CZ));
     for i in 1..=RINGS {
         let rr = i as f32 / RINGS as f32 * 0.985;
         for k in 0..SEGS {
             let a = k as f32 / SEGS as f32 * TAU;
             let x = LAKE_CX + LAKE_RX * rr * a.cos();
             let z = LAKE_CZ + LAKE_RZ * rr * a.sin();
-            verts.push(Vertex {
-                position: vec3(x, LAKE_Y, z),
-                uv: vec2(0.0, 1.0),
-                color: col8(vec3(0.1, 0.2, 0.3)),
-                normal: vec4(0.0, 1.0, 0.0, 4.0),
-            });
+            verts.push(mk(x, z));
         }
     }
     // center fan (upward winding: center, k+1, k)
     for k in 0..SEGS {
-        let k1 = (k + 1) % SEGS;
-        push_tri_up(&mut idx, 0, (1 + k1) as u16, (1 + k) as u16);
+        let k1 = ((k + 1) % SEGS) as u16;
+        push_tri_up(idx, base, base + 1 + k1, base + 1 + k as u16);
     }
     for i in 1..RINGS {
-        let inner = 1 + (i - 1) * SEGS;
-        let outer = 1 + i * SEGS;
+        let inner = base + 1 + ((i - 1) * SEGS) as u16;
+        let outer = base + 1 + (i * SEGS) as u16;
         for k in 0..SEGS {
-            let k1 = (k + 1) % SEGS;
-            let a = (inner + k) as u16;
-            let d = (inner + k1) as u16;
-            let b = (outer + k) as u16;
-            let c = (outer + k1) as u16;
-            push_tri_up(&mut idx, a, d, c);
-            push_tri_up(&mut idx, a, c, b);
+            let k1 = ((k + 1) % SEGS) as u16;
+            let k = k as u16;
+            push_tri_up(idx, inner + k, inner + k1, outer + k1);
+            push_tri_up(idx, inner + k, outer + k1, outer + k);
         }
-    }
-    Mesh {
-        vertices: verts,
-        indices: idx,
-        texture: None,
     }
 }
 
@@ -932,7 +1227,7 @@ struct TV {
 struct TreeMesh {
     verts: Vec<Vertex>,
     idx: Vec<u16>,
-    meshes: Vec<Mesh>,
+    meshes: Vec<MeshData>,
     max_verts: usize,
     max_idx: usize,
 }
@@ -960,10 +1255,9 @@ impl TreeMesh {
         if self.verts.is_empty() {
             return;
         }
-        self.meshes.push(Mesh {
+        self.meshes.push(MeshData {
             vertices: std::mem::take(&mut self.verts),
             indices: std::mem::take(&mut self.idx),
-            texture: None,
         });
     }
 
@@ -986,7 +1280,7 @@ impl TreeMesh {
         self.idx.push(c);
     }
 
-    fn finish(mut self) -> Vec<Mesh> {
+    fn finish(mut self) -> Vec<MeshData> {
         self.flush();
         self.meshes
     }
@@ -1376,27 +1670,32 @@ fn build_tree(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
     }
 }
 
-fn tree_density(x: f32, z: f32) -> f32 {
-    let r = (x * x + z * z).sqrt();
-    if r < 8.0 {
-        return 0.0;
+fn open_clearing(x: f32, z: f32) -> bool {
+    if x * x + z * z < 8.0 * 8.0 {
+        return false;
     }
-    let cabin_dx = x - crate::scenery::CABIN_X;
-    let cabin_dz = z - crate::scenery::CABIN_Z;
-    if cabin_dx * cabin_dx + cabin_dz * cabin_dz < 7.0 * 7.0 {
-        return 0.0;
+    let cdx = x - crate::scenery::CABIN_X;
+    let cdz = z - crate::scenery::CABIN_Z;
+    if cdx * cdx + cdz * cdz < 7.2 * 7.2 {
+        return false;
     }
-    let dsx = x - SPAWN_X;
-    let dsz = z - SPAWN_Z;
-    if dsx * dsx + dsz * dsz < 7.5 * 7.5 {
-        return 0.0;
+    let sdx = x - SPAWN_X;
+    let sdz = z - SPAWN_Z;
+    if sdx * sdx + sdz * sdz < 7.5 * 7.5 {
+        return false;
     }
     if lake_e(x, z) < 1.20 {
+        return false;
+    }
+    true
+}
+
+fn tree_density(x: f32, z: f32) -> f32 {
+    if !open_clearing(x, z) {
         return 0.0;
     }
     let dn = fbm2(x * 0.017 + 21.0, z * 0.017 + 7.0, 3, 2.0, 0.5, 71);
     let mut d = smoothstep(-0.26, 0.30, dn) * 0.62 + 0.035;
-    d *= 1.0 - smoothstep(136.0, 162.0, r);
     // keep the opening view along the sun corridor fairly clear
     let lz = -z;
     if z > -52.0 && z < 4.0 {
@@ -1429,68 +1728,450 @@ fn tree_density(x: f32, z: f32) -> f32 {
     // a small open apron right at the shore
     let dl = ((x + 10.5) * (x + 10.5) + (z + 31.5) * (z + 31.5)).sqrt();
     d *= 0.10 + 0.90 * smoothstep(5.0, 12.0, dl);
+    // Pines thin out in the fens, where birches take over.
+    let (fen, _) = fen_sample(x, z);
+    if fen > 0.001 {
+        d *= 1.0 - 0.88 * smoothstep(0.20, 0.70, fen);
+    }
     d
 }
 
-/// Forest regions form an `REGION_GRID x REGION_GRID` grid of `REGION_CELL`
-/// metre squares (42 m here). Finer cells mean the near/far LOD choice, the
-/// frustum cull and the shadow casters are decided per small group of trees:
-/// a handful of trees at the edge of a cell keep their full detail without
-/// dragging every distant tree in an 84 m quarter of the valley up with them.
-const REGION_GRID: i32 = 8;
-const REGION_CELL: f32 = 2.0 * TERRAIN_HALF / REGION_GRID as f32;
+/// Birch density: birches grow in clumps across fens (hub and wild).
+fn birch_density(x: f32, z: f32) -> f32 {
+    if !open_clearing(x, z) {
+        return 0.0;
+    }
+    let (fen, _) = fen_sample(x, z);
+    if fen < 0.18 {
+        return 0.0;
+    }
+    if fen_pool_from(fen, x, z) > 0.004 {
+        return 0.0; // dry bog only
+    }
+    let dn = fbm2(x * 0.048 + 3.0, z * 0.048 - 8.0, 2, 2.0, 0.5, 73);
+    let clump = smoothstep(-0.18, 0.42, dn);
+    smoothstep(0.18, 0.72, fen) * (0.14 + 0.48 * clump)
+}
 
-fn build_forest(seed: u32) -> (Vec<Region>, Vec<Collider>, usize) {
-    const RSTEP: f32 = 4.8;
-    let grid = (REGION_GRID * REGION_GRID) as usize;
-    let mut buckets: Vec<Vec<(f32, f32, u32)>> = vec![Vec::new(); grid];
-    let mut rng = Rng::new(seed.wrapping_mul(7919).wrapping_add(17));
-    let n = ((2.0 * (TERRAIN_HALF - 3.0)) / RSTEP).floor() as i32;
-    let mut count = 0usize;
+/// True where a fen pool (not merely wet bog) is underfoot.
+fn on_mire_water(x: f32, z: f32) -> bool {
+    let (fen, hub) = fen_sample(x, z);
+    if fen < 0.40 {
+        return false;
+    }
+    let pool = fen_pool_from(fen, x, z);
+    pool > 0.005 && height(x, z) < fen_water_from(hub, x, z) + 0.04
+}
+
+/// Slim tapered twig/limb prism between two points (open ends; the trunk and
+/// snow ridge hide them).
+fn birch_stick(tb: &mut TreeMesh, a: Vec3, b: Vec3, ra: f32, rb: f32, col: Vec3, sides: usize) {
+    let axis = (b - a).normalize_or_zero();
+    if axis == Vec3::ZERO {
+        return;
+    }
+    let u = axis
+        .cross(if axis.y.abs() > 0.9 { Vec3::X } else { Vec3::Y })
+        .normalize_or_zero();
+    let v = axis.cross(u);
+    let mut ring_a = Vec::with_capacity(sides);
+    let mut ring_b = Vec::with_capacity(sides);
+    for k in 0..sides {
+        let ang = k as f32 / sides as f32 * TAU;
+        let d = u * ang.cos() + v * ang.sin();
+        ring_a.push(tb.vert(
+            TV {
+                p: a + d * ra,
+                n: d,
+                c: col,
+                uv: vec2(0.0, 0.74),
+            },
+            2.0,
+        ));
+        ring_b.push(tb.vert(
+            TV {
+                p: b + d * rb,
+                n: d,
+                c: col * 1.08,
+                uv: vec2(0.0, 0.80),
+            },
+            2.0,
+        ));
+    }
+    for k in 0..sides {
+        let k1 = (k + 1) % sides;
+        tb.tri(ring_a[k], ring_a[k1], ring_b[k1]);
+        tb.tri(ring_a[k], ring_b[k1], ring_b[k]);
+    }
+}
+
+/// A soft ridge of snow resting on the inner, rising part of a birch bough.
+/// Three cross-sections share vertices; the two slopes give a rounded white
+/// spine that reads as snow lining the branch.
+#[allow(clippy::too_many_arguments)]
+fn birch_snow_ridge(tb: &mut TreeMesh, pts: &[Vec3], widths: &[f32], heights: &[f32], snow_k: f32) {
+    let n = pts.len();
+    if n < 2 {
+        return;
+    }
+    let mut base_l = Vec::with_capacity(n);
+    let mut base_r = Vec::with_capacity(n);
+    let mut top = Vec::with_capacity(n);
+    for i in 0..n {
+        let along = (pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)]).normalize_or_zero();
+        let side = along.cross(Vec3::Y).normalize_or_zero();
+        let side = if side == Vec3::ZERO { Vec3::X } else { side };
+        let w = widths[i];
+        let h = heights[i];
+        base_l.push(tb.vert(
+            TV {
+                p: pts[i] - side * w + Vec3::Y * 0.005,
+                n: (-side + Vec3::Y).normalize(),
+                c: Vec3::splat(0.9),
+                uv: vec2(snow_k * 0.94, 0.90),
+            },
+            1.0,
+        ));
+        base_r.push(tb.vert(
+            TV {
+                p: pts[i] + side * w + Vec3::Y * 0.005,
+                n: (side + Vec3::Y).normalize(),
+                c: Vec3::splat(0.9),
+                uv: vec2(snow_k * 0.94, 0.90),
+            },
+            1.0,
+        ));
+        top.push(tb.vert(
+            TV {
+                p: pts[i] + Vec3::Y * h,
+                n: Vec3::Y,
+                c: Vec3::splat(0.9),
+                uv: vec2(snow_k, 0.96),
+            },
+            1.0,
+        ));
+    }
+    for i in 0..n - 1 {
+        // Left slope: base_l -> top -> base_l, and the right slope mirrored.
+        tb.tri(base_l[i], top[i], top[i + 1]);
+        tb.tri(base_l[i], top[i + 1], base_l[i + 1]);
+        tb.tri(top[i], base_r[i], base_r[i + 1]);
+        tb.tri(top[i], base_r[i + 1], top[i + 1]);
+    }
+}
+
+/// A snow-laden downy birch for the fens: a slender white trunk banded with
+/// dark lenticels, carrying a loose crown of arching brown boughs. Each bough
+/// rises from the trunk in a smooth arc, bends over and droops at the tip. Its
+/// inner half is lined with a slim ridge of snow, while fine bare twigs hang
+/// from the outer half as a soft brown veil, so the crown reads as airy and
+/// feathery rather than as stacked white cones.
+fn build_birch(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
+    let mut rng = Rng::new(seed);
+    let height = rng.range(7.0, 11.4);
+    let lean_a = rng.range(0.0, TAU);
+    let lean = rng.range(0.015, 0.07);
+    let lean_vec = vec3(lean_a.cos() * lean, 0.0, lean_a.sin() * lean);
+    tb.ensure(1900, 5600);
+    let bark_white = srgb(0.90, 0.88, 0.82);
+    let bark_dark = srgb(0.17, 0.15, 0.15);
+    let twig = srgb(0.40, 0.28, 0.20) * rng.range(0.88, 1.08);
+    let twig_deep = twig * 0.76;
+
+    let axis_at = |t: f32| -> Vec3 {
+        // Gentle S-curve lean: the trunk bows out more as it rises.
+        origin
+            + vec3(0.0, -0.35 + (height + 0.35) * t * 0.94, 0.0)
+            + lean_vec * (height * t * t * 0.55)
+    };
+
+    // Trunk: stacked rings, white bark broken by dark lenticel bands.
+    let sides = if far { 4 } else { 6 };
+    let rings = if far { 5 } else { 10 };
+    let mut prev: Vec<u16> = Vec::with_capacity(sides);
+    for r in 0..rings {
+        let f = r as f32 / (rings - 1) as f32;
+        let c = axis_at(f * 0.94);
+        let taper = 1.0 - 0.78 * f.powf(0.9);
+        let rad = (0.125 + 0.055 * (height / 9.0)) * taper + 0.012;
+        let dark_band = if far {
+            r == 1
+        } else {
+            // Irregular dark bands: old birch bark peels into black scars.
+            r == 2 || r == 5 || (r == 7 && rng.f32() < 0.55)
+        };
+        let col = if dark_band {
+            bark_dark
+        } else {
+            bark_white * rng.range(0.92, 1.04)
+        };
+        let mut ring = Vec::with_capacity(sides);
+        for k in 0..sides {
+            let a = k as f32 / sides as f32 * TAU + r as f32 * 0.37;
+            let (ca, sa) = (a.cos(), a.sin());
+            let nrm = vec3(ca, 0.06, sa).normalize();
+            ring.push(tb.vert(
+                TV {
+                    p: c + vec3(ca * rad, 0.0, sa * rad),
+                    n: nrm,
+                    c: col * if r == 0 { 0.76 } else { 1.0 },
+                    uv: vec2(0.0, 0.84),
+                },
+                2.0,
+            ));
+        }
+        if r > 0 {
+            for k in 0..sides {
+                let k1 = (k + 1) % sides;
+                tb.tri(prev[k], prev[k1], ring[k1]);
+                tb.tri(prev[k], ring[k1], ring[k]);
+            }
+        }
+        prev = ring;
+    }
+
+    // Crown: loose whorls of arching, tip-drooping boughs spiralling up the
+    // upper trunk. Lower boughs are longest and droop the most; the top
+    // narrows into a slender leader.
+    let tiers = if far { 5 } else { 9 };
+    let snow_k = rng.range(0.83, 0.91);
+    let max_len = height * rng.range(0.150, 0.185);
+    let crown_base = 0.36;
+    let mut ang = rng.f32() * TAU;
+    for i in 0..tiers {
+        let f = i as f32 / (tiers - 1) as f32;
+        let t = crown_base + (0.935 - crown_base) * f;
+        let axis = axis_at(t);
+        // Envelope: longest around the lower third of the crown, tapering to
+        // a narrow leader. Never zero so the top keeps a little tuft.
+        let env = (0.42 + 0.58 * smoothstep(0.0, 0.28, f)) * (1.0 - 0.82 * f.powf(1.2));
+        for b in 0..2 {
+            ang += 2.399_963 + rng.range(-0.35, 0.35);
+            let a = if b == 0 {
+                ang
+            } else {
+                ang + std::f32::consts::PI * rng.range(0.85, 1.15)
+            };
+            let dir = vec3(a.cos(), 0.0, a.sin());
+            let side0 = dir.cross(Vec3::Y).normalize_or_zero();
+            let side0 = if side0 == Vec3::ZERO { Vec3::X } else { side0 };
+            let len = max_len * env * rng.range(0.80, 1.18) + 0.22;
+            // Arc shape: `rise` lifts the bough out of the trunk, `sag` bends
+            // it over; both shrink/grow so upper boughs stay swept upward.
+            let rise = 0.34 + 0.20 * f;
+            let sag = (0.50 - 0.44 * f) * rng.range(0.85, 1.15);
+            let sway = rng.range(-0.10, 0.10);
+            let p0 = axis + dir * 0.03;
+            let arc = |u: f32| -> Vec3 {
+                p0 + dir * (len * u)
+                    + side0 * (sway * len * u * u)
+                    + Vec3::Y * (len * (rise * (2.0 * u - u * u) - sag * u * u))
+            };
+
+            // Woody bough, following the arc.
+            if far {
+                birch_stick(tb, arc(0.0), arc(0.5), 0.032, 0.018, twig_deep, 3);
+                birch_stick(tb, arc(0.5), arc(1.0), 0.018, 0.007, twig, 3);
+            } else {
+                let radii = [0.036, 0.026, 0.016, 0.006];
+                let us = [0.0, 0.32, 0.64, 1.0];
+                for j in 0..3 {
+                    let col = twig_deep.lerp(twig, j as f32 / 2.6);
+                    birch_stick(
+                        tb,
+                        arc(us[j]),
+                        arc(us[j + 1]),
+                        radii[j],
+                        radii[j + 1],
+                        col,
+                        4,
+                    );
+                }
+            }
+
+            // Snow lining the inner, rising part of the bough.
+            let w_scale = rng.range(0.85, 1.15);
+            let ridge_pts: Vec<Vec3>;
+            let ridge_w: Vec<f32>;
+            let ridge_h: Vec<f32>;
+            if far {
+                ridge_pts = vec![arc(0.06) + Vec3::Y * 0.02, arc(0.56) + Vec3::Y * 0.02];
+                ridge_w = vec![0.125 * w_scale, 0.055 * w_scale];
+                ridge_h = vec![0.09 * w_scale, 0.045 * w_scale];
+            } else {
+                ridge_pts = vec![
+                    arc(0.06) + Vec3::Y * 0.02,
+                    arc(0.30) + Vec3::Y * 0.04,
+                    arc(0.58) + Vec3::Y * 0.02,
+                ];
+                ridge_w = vec![0.14 * w_scale, 0.105 * w_scale, 0.058 * w_scale];
+                ridge_h = vec![0.105 * w_scale, 0.085 * w_scale, 0.048 * w_scale];
+            }
+            birch_snow_ridge(tb, &ridge_pts, &ridge_w, &ridge_h, snow_k);
+
+            // Bare drooping twig veil: fine kite strands hanging from the
+            // outer half of the bough and past its tip.
+            let strands = if far { 1 } else { 4 };
+            for k in 0..strands {
+                let u = if k == 0 { 1.0 } else { rng.range(0.52, 0.98) };
+                let root = arc(u);
+                let sw = rng.range(0.030, 0.052);
+                let s_off = rng.range(-0.55, 0.55);
+                let mut sdir = (side0 * s_off + dir * rng.range(-0.25, 0.30)).normalize_or_zero();
+                if sdir == Vec3::ZERO {
+                    sdir = side0;
+                }
+                let strand_tip = root
+                    + dir * rng.range(0.08, 0.30)
+                    + side0 * rng.range(-0.34, 0.34)
+                    + Vec3::Y * (-rng.range(0.34, 0.72) * (0.72 + 0.28 * len));
+                let sv = root - sdir * sw;
+                let ev = root + sdir * sw;
+                let nrm = (ev - sv).cross(strand_tip - sv).normalize_or_zero();
+                let col = if k % 2 == 0 { twig } else { twig_deep };
+                let v0 = tb.vert(
+                    TV {
+                        p: sv,
+                        n: nrm,
+                        c: col,
+                        uv: vec2(0.02, 0.70),
+                    },
+                    2.0,
+                );
+                let v1 = tb.vert(
+                    TV {
+                        p: ev,
+                        n: nrm,
+                        c: col,
+                        uv: vec2(0.02, 0.70),
+                    },
+                    2.0,
+                );
+                let v2 = tb.vert(
+                    TV {
+                        p: strand_tip,
+                        n: nrm,
+                        c: col * 0.86,
+                        uv: vec2(0.02, 0.60),
+                    },
+                    2.0,
+                );
+                tb.tri(v0, v1, v2);
+                tb.tri(v0, v2, v1);
+            }
+        }
+    }
+
+    // Slender leader twigs poking above the crown tip.
+    let top = axis_at(0.965);
+    let leader = if far { 2 } else { 3 };
+    for j in 0..leader {
+        let a = j as f32 * 2.1 + rng.f32() * 1.4;
+        let base = top + vec3(0.0, rng.range(-0.25, 0.05), 0.0);
+        let dir = vec3(a.cos(), 0.0, a.sin());
+        let tip = base + dir * rng.range(0.30, 0.62) + Vec3::Y * rng.range(0.55, 1.05);
+        let side = dir.cross(Vec3::Y).normalize_or_zero() * 0.035;
+        let nrm = (dir * 0.3 + Vec3::Y).normalize();
+        let v0 = tb.vert(
+            TV {
+                p: base - side,
+                n: nrm,
+                c: twig,
+                uv: vec2(0.02, 0.72),
+            },
+            2.0,
+        );
+        let v1 = tb.vert(
+            TV {
+                p: base + side,
+                n: nrm,
+                c: twig,
+                uv: vec2(0.02, 0.72),
+            },
+            2.0,
+        );
+        let v2 = tb.vert(
+            TV {
+                p: tip,
+                n: nrm,
+                c: twig_deep,
+                uv: vec2(0.02, 0.62),
+            },
+            2.0,
+        );
+        tb.tri(v0, v1, v2);
+        tb.tri(v0, v2, v1);
+    }
+}
+
+/// Spacing of the global tree grid. Cells are anchored to world coordinates so
+/// every tile owns exactly the trees whose jittered centres fall inside it.
+const TREE_STEP: f32 = 4.8;
+
+fn build_forest_tile(tx: i32, tz: i32, seed: u32) -> (Vec<RegionData>, Vec<Collider>, usize) {
+    let x0 = tx as f32 * TILE;
+    let z0 = tz as f32 * TILE;
+    let x1 = x0 + TILE;
+    let z1 = z0 + TILE;
+    // 2x2 forest regions per tile (42 m cells).
+    let mut buckets: [Vec<(f32, f32, u32, bool)>; 4] =
+        [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     let mut colliders = Vec::new();
-    for gz in 0..n {
-        for gx in 0..n {
-            let bx = -TERRAIN_HALF + 3.0 + gx as f32 * RSTEP;
-            let bz = -TERRAIN_HALF + 3.0 + gz as f32 * RSTEP;
-            let x = bx + rng.range(0.5, RSTEP - 0.5);
-            let z = bz + rng.range(0.5, RSTEP - 0.5);
-            let accept_roll = rng.f32();
-            let seed_roll = rng.next_u32();
-            let d = tree_density(x, z);
-            if accept_roll >= d {
+    let mut count = 0usize;
+    let gx0 = (x0 / TREE_STEP).floor() as i32;
+    let gx1 = (x1 / TREE_STEP).ceil() as i32;
+    let gz0 = (z0 / TREE_STEP).floor() as i32;
+    let gz1 = (z1 / TREE_STEP).ceil() as i32;
+    for gz in gz0..gz1 {
+        for gx in gx0..gx1 {
+            let mut rng = Rng::new(tile_seed(gx, gz, seed) ^ 0x51ed_270b);
+            let jx = rng.range(0.45, TREE_STEP - 0.45);
+            let jz = rng.range(0.45, TREE_STEP - 0.45);
+            let pine_roll = rng.f32();
+            let birch_roll = rng.f32();
+            let tree_seed = rng.next_u32();
+            let x = gx as f32 * TREE_STEP + jx;
+            let z = gz as f32 * TREE_STEP + jz;
+            if x < x0 || x >= x1 || z < z0 || z >= z1 {
                 continue;
             }
-            let cx = ((x + TERRAIN_HALF) / REGION_CELL).floor() as i32;
-            let cz = ((z + TERRAIN_HALF) / REGION_CELL).floor() as i32;
-            if !(0..REGION_GRID).contains(&cx) || !(0..REGION_GRID).contains(&cz) {
+            let pine = pine_roll < tree_density(x, z);
+            let birch = !pine && birch_roll < birch_density(x, z);
+            if !pine && !birch {
                 continue;
             }
-            buckets[(cz * REGION_GRID + cx) as usize].push((x, z, seed_roll));
+            if on_mire_water(x, z) {
+                continue;
+            }
+            let bx = (((x - x0) / REGION) as i32).clamp(0, 1) as usize;
+            let bz = (((z - z0) / REGION) as i32).clamp(0, 1) as usize;
+            buckets[bz * 2 + bx].push((x, z, tree_seed, pine));
             count += 1;
-            let r = (x * x + z * z).sqrt();
-            if r < 112.0 {
-                let mut trng = Rng::new(seed_roll);
+            if pine {
+                let mut trng = Rng::new(tree_seed);
                 let p = tree_params(&mut trng, false);
-                let tr = (0.022 + 0.004) * p.height;
+                let tr = 0.026 * p.height;
                 colliders.push(Collider {
                     x,
                     z,
                     r: tr * 1.6 + 0.16,
                 });
+            } else {
+                colliders.push(Collider { x, z, r: 0.34 });
             }
         }
     }
 
-    let half_cell = REGION_CELL * 0.5;
-    let mut regions = Vec::with_capacity(grid);
-    for cz in 0..REGION_GRID {
-        for cx in 0..REGION_GRID {
-            let list = &buckets[(cz * REGION_GRID + cx) as usize];
-            let x0 = -TERRAIN_HALF + cx as f32 * REGION_CELL;
-            let z0 = -TERRAIN_HALF + cz as f32 * REGION_CELL;
+    let half_cell = REGION * 0.5;
+    let mut regions = Vec::with_capacity(4);
+    for bz in 0..2 {
+        for bx in 0..2 {
+            let list = &buckets[bz * 2 + bx];
+            let cx0 = x0 + bx as f32 * REGION;
+            let cz0 = z0 + bz as f32 * REGION;
             let mut ymin = f32::MAX;
             let mut ymax = f32::MIN;
-            for &(x, z, _) in list {
+            for &(x, z, _, _) in list {
                 let h = height(x, z);
                 ymin = ymin.min(h);
                 ymax = ymax.max(h);
@@ -1506,15 +2187,19 @@ fn build_forest(seed: u32) -> (Vec<Region>, Vec<Collider>, usize) {
             let radius = (half_cell * half_cell * 2.0 + vy * vy).sqrt() + 3.0;
             let mut near_b = TreeMesh::new();
             let mut far_b = TreeMesh::new();
-            for &(x, z, seed_roll) in list {
+            for &(x, z, tree_seed, pine) in list {
                 let y = height(x, z) - 0.25;
                 let origin = vec3(x, y, z);
-                build_tree(&mut near_b, origin, seed_roll, false);
-                build_tree(&mut far_b, origin, seed_roll, true);
+                if pine {
+                    build_tree(&mut near_b, origin, tree_seed, false);
+                    build_tree(&mut far_b, origin, tree_seed, true);
+                } else {
+                    build_birch(&mut near_b, origin, tree_seed, false);
+                    build_birch(&mut far_b, origin, tree_seed, true);
+                }
             }
-            let center = vec3(x0 + half_cell, cy, z0 + half_cell);
-            regions.push(Region {
-                center,
+            regions.push(RegionData {
+                center: vec3(cx0 + half_cell, cy, cz0 + half_cell),
                 radius,
                 near: near_b.finish(),
                 far: far_b.finish(),
@@ -1570,8 +2255,7 @@ fn icosphere() -> (Vec<Vec3>, Vec<[usize; 3]>) {
         [9, 8, 1],
     ];
     // one subdivision
-    let mut mid_map: std::collections::HashMap<(usize, usize), usize> =
-        std::collections::HashMap::new();
+    let mut mid_map: HashMap<(usize, usize), usize> = HashMap::new();
     let mut new_faces = Vec::with_capacity(80);
     let mut midpoint = |a: usize, b: usize, verts: &mut Vec<Vec3>| -> usize {
         let key = if a < b { (a, b) } else { (b, a) };
@@ -1599,35 +2283,40 @@ fn icosphere() -> (Vec<Vec3>, Vec<[usize; 3]>) {
     (verts, new_faces)
 }
 
-fn build_rocks(seed: u32, tree_density_ok: &dyn Fn(f32, f32) -> bool) -> (Mesh, Vec<Collider>) {
+fn build_rocks_tile(tx: i32, tz: i32, seed: u32) -> (MeshData, Vec<Collider>) {
+    let x0 = tx as f32 * TILE;
+    let z0 = tz as f32 * TILE;
+    let x1 = x0 + TILE;
+    let z1 = z0 + TILE;
     let (ico_v, ico_f) = icosphere();
-    let mut rng = Rng::new(seed.wrapping_mul(104729).wrapping_add(5));
     let mut centers: Vec<(f32, f32, f32, u32)> = Vec::new();
-    // boulders along the lake shore
+    // The nine shore boulders of the hub lake come from the original fixed
+    // seed; each tile picks up those whose centre falls inside it.
+    let mut lake_rng = Rng::new(seed.wrapping_mul(104729).wrapping_add(5));
     for i in 0..9 {
-        let a = (i as f32 / 9.0) * TAU + rng.range(-0.25, 0.25);
-        let e = rng.range(1.04, 1.24);
+        let a = (i as f32 / 9.0) * TAU + lake_rng.range(-0.25, 0.25);
+        let e = lake_rng.range(1.04, 1.24);
         let x = LAKE_CX + LAKE_RX * e * a.cos();
         let z = LAKE_CZ + LAKE_RZ * e * a.sin();
-        centers.push((
-            x,
-            z,
-            rng.range(0.45, 0.95),
-            seed.wrapping_add(i as u32 * 37 + 101),
-        ));
+        let size = lake_rng.range(0.45, 0.95);
+        if x >= x0 && x < x1 && z >= z0 && z < z1 {
+            centers.push((x, z, size, seed.wrapping_add(i as u32 * 37 + 101)));
+        }
     }
-    // scattered forest boulders
-    let mut tries = 0;
-    while centers.len() < 48 && tries < 2000 {
-        tries += 1;
-        let a = rng.range(0.0, TAU);
-        let r = 9.0 + 140.0 * rng.f32().sqrt();
-        let x = r * a.cos();
-        let z = r * a.sin();
-        if lake_e(x, z) < 1.25 || !tree_density_ok(x, z) {
+    // Scattered forest boulders, deterministic per tile.
+    let mut rng = Rng::new(tile_seed(tx, tz, seed) ^ 0x0b0d_1e5);
+    for _ in 0..7 {
+        let x = rng.range(x0 + 2.0, x1 - 2.0);
+        let z = rng.range(z0 + 2.0, z1 - 2.0);
+        let size = rng.range(0.45, 1.25);
+        let rseed = rng.next_u32();
+        if lake_e(x, z) < 1.25 || fen_amount(x, z) > 0.2 || on_mire_water(x, z) {
             continue;
         }
-        centers.push((x, z, rng.range(0.45, 1.25), rng.next_u32()));
+        if !open_clearing(x, z) || tree_density(x, z) <= 0.22 {
+            continue;
+        }
+        centers.push((x, z, size, rseed));
     }
 
     let mut verts: Vec<Vertex> = Vec::with_capacity(centers.len() * ico_v.len());
@@ -1694,65 +2383,346 @@ fn build_rocks(seed: u32, tree_density_ok: &dyn Fn(f32, f32) -> bool) -> (Mesh, 
             idx.push(base + f[2] as u16);
         }
         if size > 0.5 {
-            let r = (cx * cx + cz * cz).sqrt();
-            if r < 112.0 {
-                colliders.push(Collider {
-                    x: cx,
-                    z: cz,
-                    r: size * 1.0 + 0.18,
-                });
-            }
+            colliders.push(Collider {
+                x: cx,
+                z: cz,
+                r: size + 0.18,
+            });
         }
     }
     (
-        Mesh {
+        MeshData {
             vertices: verts,
             indices: idx,
-            texture: None,
         },
         colliders,
     )
 }
 
+fn bounds_of(m: &MeshData) -> (Vec3, f32) {
+    if m.vertices.is_empty() {
+        return (Vec3::ZERO, 0.0);
+    }
+    let mut mn = vec3(f32::MAX, f32::MAX, f32::MAX);
+    let mut mx = vec3(f32::MIN, f32::MIN, f32::MIN);
+    for v in &m.vertices {
+        mn = mn.min(v.position);
+        mx = mx.max(v.position);
+    }
+    ((mn + mx) * 0.5, (mx - mn).length() * 0.5 + 0.5)
+}
+
+/// Build one whole world tile from the seed and tile coordinates alone. Runs on
+/// a worker thread.
+pub fn build_tile(tx: i32, tz: i32, seed: u32) -> TileData {
+    let (terrain, ice, ice_center, ice_radius) = build_terrain_tile(tx, tz, seed);
+    let (regions, mut colliders, tree_count) = build_forest_tile(tx, tz, seed);
+    let (rocks, rock_cols) = build_rocks_tile(tx, tz, seed);
+    colliders.extend(rock_cols);
+    let mut decor_mesh = rocks.into_mesh();
+    crate::scenery::append_undergrowth(&mut decor_mesh, tx, tz, seed);
+    let decor = MeshData {
+        vertices: std::mem::take(&mut decor_mesh.vertices),
+        indices: std::mem::take(&mut decor_mesh.indices),
+    };
+    let (decor_center, decor_radius) = bounds_of(&decor);
+    TileData {
+        terrain,
+        regions,
+        decor,
+        decor_center,
+        decor_radius,
+        ice,
+        ice_center,
+        ice_radius,
+        colliders,
+        tree_count,
+    }
+}
+
 // ---------------------------------------------------------------------------
+// Streaming world
+// ---------------------------------------------------------------------------
+
+/// Tiles built around the player's tile: the view shows `VIEW_TILES`, the
+/// workers keep a one-tile ready ring beyond it and built tiles are kept in
+/// memory out to `KEEP_TILES` so walking back and forth never rebuilds.
+const PREFETCH_TILES: i32 = 4;
+const KEEP_TILES: i32 = 4;
+
+struct TileJob {
+    epoch: u64,
+    tx: i32,
+    tz: i32,
+    seed: u32,
+}
+
+struct TileDone {
+    epoch: u64,
+    tx: i32,
+    tz: i32,
+    data: TileData,
+}
+
+/// Epoch of the world that is currently alive; workers skip stale jobs.
+static ACTIVE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn cheb(a: (i32, i32), b: (i32, i32)) -> i32 {
+    (a.0 - b.0).abs().max((a.1 - b.1).abs())
+}
+
+fn spawn_worker(job_rx: Arc<Mutex<Receiver<TileJob>>>, done_tx: Sender<TileDone>) {
+    let _ = std::thread::Builder::new()
+        .name("frostfall-tile".to_owned())
+        .spawn(move || {
+            // Background tile builders must never starve the render thread:
+            // drop below normal priority so the frame loop preempts them the
+            // moment it wakes up.
+            #[cfg(windows)]
+            unsafe {
+                use windows_sys::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                };
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            loop {
+                let job = {
+                    let guard = match job_rx.lock() {
+                        Ok(g) => g,
+                        Err(_) => break,
+                    };
+                    match guard.recv() {
+                        Ok(j) => j,
+                        Err(_) => break,
+                    }
+                };
+                if job.epoch != ACTIVE_EPOCH.load(Relaxed) {
+                    continue;
+                }
+                let data = build_tile(job.tx, job.tz, job.seed);
+                if done_tx
+                    .send(TileDone {
+                        epoch: job.epoch,
+                        tx: job.tx,
+                        tz: job.tz,
+                        data,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+}
+
+pub struct World {
+    pub tiles: HashMap<(i32, i32), TileData>,
+    pub center: (i32, i32),
+    /// Colliders of every tile within two tiles of the player, so the player
+    /// only ever tests nearby trees, boulders and the cabin.
+    pub colliders: Vec<Collider>,
+    pub spawn: Vec3,
+    pub seed: u32,
+    pub mountains: MeshData,
+    pub tree_count: usize,
+    pub built_tiles: usize,
+    job_tx: Sender<TileJob>,
+    done_rx: Receiver<TileDone>,
+    pending: HashSet<(i32, i32)>,
+    epoch: u64,
+}
 
 impl World {
     pub fn build(seed: u32) -> World {
-        HILL_SEED.store(seed ^ 20_261_230, Relaxed);
-        let shift = (seed % 97) as f32 * 3.17 - 150.0;
-        let terrain = build_terrain(shift);
-        let mountains = build_mountains(shift * 0.18);
-        let ice = build_ice();
-        let (regions, mut colliders, tree_count) = build_forest(seed);
-        let (rocks, rock_cols) = build_rocks(seed, &|x, z| {
-            // scatter boulders where trees could also grow, away from the spawn lane
-            tree_density(x, z) > 0.22
-        });
-        colliders.extend(rock_cols);
-        for dx in [-1.5, 0.0, 1.5] {
-            colliders.push(Collider {
+        set_world_seed(seed);
+        let (job_tx, job_rx) = channel::<TileJob>();
+        let (done_tx, done_rx) = channel::<TileDone>();
+        let job_rx = Arc::new(Mutex::new(job_rx));
+        let epoch = EPOCH.fetch_add(1, Relaxed) + 1;
+        ACTIVE_EPOCH.store(epoch, Relaxed);
+        let workers = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 4))
+            .unwrap_or(2);
+        for _ in 0..workers {
+            spawn_worker(Arc::clone(&job_rx), done_tx.clone());
+        }
+        drop(done_tx);
+        let spawn = vec3(SPAWN_X, ground_height(SPAWN_X, SPAWN_Z) + 1.70, SPAWN_Z);
+        let center = tile_of(SPAWN_X, SPAWN_Z);
+        let mountains = build_mountains(seed_shift(seed) * 0.18);
+        let mut w = World {
+            tiles: HashMap::new(),
+            center,
+            colliders: Vec::new(),
+            spawn,
+            seed,
+            mountains,
+            tree_count: 0,
+            built_tiles: 0,
+            job_tx,
+            done_rx,
+            pending: HashSet::new(),
+            epoch,
+        };
+        w.request_around(center, PREFETCH_TILES);
+        w.settle();
+        w
+    }
+
+    fn request_around(&mut self, center: (i32, i32), radius: i32) {
+        let mut want: Vec<(i32, i32, i32)> = Vec::new();
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                let k = (center.0 + dx, center.1 + dz);
+                if self.tiles.contains_key(&k) || self.pending.contains(&k) {
+                    continue;
+                }
+                want.push((dx * dx + dz * dz, k.0, k.1));
+            }
+        }
+        want.sort_unstable();
+        for (_, tx, tz) in want {
+            if self
+                .job_tx
+                .send(TileJob {
+                    epoch: self.epoch,
+                    tx,
+                    tz,
+                    seed: self.seed,
+                })
+                .is_ok()
+            {
+                self.pending.insert((tx, tz));
+            }
+        }
+    }
+
+    fn ingest(&mut self, done: TileDone) -> bool {
+        if done.epoch != self.epoch {
+            return false;
+        }
+        let key = (done.tx, done.tz);
+        self.pending.remove(&key);
+        let dist = cheb(key, self.center);
+        if dist > KEEP_TILES {
+            return false;
+        }
+        let visible = dist <= VIEW_TILES;
+        self.built_tiles += 1;
+        self.tree_count += done.data.tree_count;
+        self.tiles.insert(key, done.data);
+        visible
+    }
+
+    fn drain(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(done) = self.done_rx.try_recv() {
+            changed |= self.ingest(done);
+        }
+        changed
+    }
+
+    fn missing_within(&self, center: (i32, i32), radius: i32) -> bool {
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if !self.tiles.contains_key(&(center.0 + dx, center.1 + dz)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn block_until(&mut self, center: (i32, i32), radius: i32) {
+        while self.missing_within(center, radius) {
+            if self.pending.is_empty() {
+                self.request_around(center, radius.max(PREFETCH_TILES));
+                if self.pending.is_empty() {
+                    break;
+                }
+            }
+            match self.done_rx.recv() {
+                Ok(done) => {
+                    self.ingest(done);
+                }
+                Err(_) => break,
+            }
+        }
+        self.rebuild_colliders();
+    }
+
+    /// Block until every tile within `VIEW_TILES` of the current centre has
+    /// arrived (used after spawning and after teleports / regens).
+    pub fn settle(&mut self) {
+        let c = self.center;
+        self.block_until(c, VIEW_TILES);
+    }
+
+    fn rebuild_colliders(&mut self) {
+        self.colliders.clear();
+        for dx in [-1.5f32, 0.0, 1.5] {
+            self.colliders.push(Collider {
                 x: crate::scenery::CABIN_X + dx,
                 z: crate::scenery::CABIN_Z,
                 r: 2.0,
             });
         }
-        let spawn = vec3(SPAWN_X, ground_height(SPAWN_X, SPAWN_Z) + 1.70, SPAWN_Z);
-        World {
-            terrain,
-            regions,
-            mountains,
-            ice,
-            rocks,
-            colliders,
-            spawn,
-            tree_count,
+        let c = self.center;
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                if let Some(t) = self.tiles.get(&(c.0 + dx, c.1 + dz)) {
+                    self.colliders.extend_from_slice(&t.colliders);
+                }
+            }
         }
+    }
+
+    /// True when `key` is within the drawn view radius of the current centre.
+    pub fn in_view(&self, key: (i32, i32)) -> bool {
+        cheb(key, self.center) <= VIEW_TILES
+    }
+
+    /// Jump the streamed world to a new location (e.g. `--pose`): evict tiles
+    /// far from the new centre, queue its rings and wait until the visible
+    /// view is complete so the next frame has ground underfoot and horizon.
+    pub fn teleport(&mut self, x: f32, z: f32) {
+        let c = tile_of(x, z);
+        if c == self.center && !self.missing_within(c, VIEW_TILES) {
+            return;
+        }
+        self.center = c;
+        self.tiles.retain(|k, _| cheb(*k, c) <= KEEP_TILES);
+        self.request_around(c, PREFETCH_TILES);
+        self.block_until(c, VIEW_TILES);
+    }
+
+    /// Per-frame streaming tick: ingest finished tiles, queue new rings when the
+    /// player's tile changes and evict tiles left far behind. Returns true when
+    /// the set of tiles inside the view radius may have changed.
+    pub fn update(&mut self, center: (i32, i32)) -> bool {
+        let mut changed = self.drain();
+        if center != self.center {
+            self.center = center;
+            self.request_around(center, PREFETCH_TILES);
+            self.tiles.retain(|k, _| cheb(*k, center) <= KEEP_TILES);
+            // A teleport (e.g. --pose) may land where nothing has been built
+            // yet: block for the nearest ring so there is ground underfoot.
+            if self.missing_within(center, 1) {
+                self.block_until(center, 1);
+            }
+            self.rebuild_colliders();
+            changed = true;
+        }
+        changed
     }
 }
 
-/// Directional shadow matrix that follows `focus` and snaps to texels.
-pub fn light_view_proj(focus: Vec3, half: f32, shadow_size: f32) -> Mat4 {
-    let sun = sun_dir();
+/// Directional shadow matrix for an arbitrary light direction (the sun by
+/// day, the moon at night), snapping the focus to shadow-map texels so the
+/// map can be cached while the player walks.
+pub fn light_view_proj_from(focus: Vec3, half: f32, shadow_size: f32, sun: Vec3) -> Mat4 {
+    let sun = sun.normalize();
     let up = Vec3::Y;
     let f = -sun;
     let r = f.cross(up).normalize();
@@ -1781,4 +2751,171 @@ pub fn sphere_visible(center: Vec3, radius: f32, cam: Vec3, fwd: Vec3, cos_half:
     let cos_a = (1.0 - sin_a * sin_a).max(0.0).sqrt();
     let sin_h = (1.0 - cos_half * cos_half).max(0.0).sqrt();
     cosang > cos_half * cos_a - sin_h * sin_a - 0.03
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEED: u32 = 20_261_230;
+
+    fn assert_mesh_valid(m: &MeshData) {
+        assert!(!m.vertices.is_empty());
+        assert!(!m.indices.is_empty());
+        assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
+        assert!(m.vertices.iter().all(|v| {
+            v.position.is_finite()
+                && v.normal.is_finite()
+                && v.uv.x.is_finite()
+                && v.uv.y.is_finite()
+        }));
+    }
+
+    fn same_mesh(a: &MeshData, b: &MeshData) -> bool {
+        a.indices == b.indices
+            && a.vertices.len() == b.vertices.len()
+            && a.vertices.iter().zip(&b.vertices).all(|(p, q)| {
+                p.position == q.position
+                    && p.uv == q.uv
+                    && p.color == q.color
+                    && p.normal == q.normal
+            })
+    }
+
+    #[test]
+    fn tiles_build_deterministically() {
+        set_world_seed(SEED);
+        // A pure snowfield tile, the spawn tile by the lake, and the hub fen.
+        for key in [(0, 0), (-1, -1), (0, -2)] {
+            let a = build_tile(key.0, key.1, SEED);
+            let b = build_tile(key.0, key.1, SEED);
+            assert_eq!(a.tree_count, b.tree_count);
+            assert!(a.tree_count > 0, "tile {key:?} has no trees");
+            assert_eq!(a.regions.len(), b.regions.len());
+            assert!(!a.regions.is_empty());
+            assert_eq!(a.colliders.len(), b.colliders.len());
+            assert_eq!(a.terrain.len(), 1);
+            assert!(same_mesh(&a.terrain[0].0, &b.terrain[0].0));
+            assert!(same_mesh(&a.decor, &b.decor));
+            assert!(same_mesh(&a.ice, &b.ice));
+            assert_mesh_valid(&a.terrain[0].0);
+            if !a.decor.vertices.is_empty() {
+                assert_mesh_valid(&a.decor);
+            }
+            if !a.ice.vertices.is_empty() {
+                assert_mesh_valid(&a.ice);
+            }
+            for (ra, rb) in a.regions.iter().zip(&b.regions) {
+                assert_eq!(ra.center, rb.center);
+                assert_eq!(ra.near.len(), rb.near.len());
+                assert_eq!(ra.far.len(), rb.far.len());
+                for (near, far) in ra.near.iter().zip(&ra.far) {
+                    assert_mesh_valid(near);
+                    assert_mesh_valid(far);
+                }
+                for (ma, mb) in ra.near.iter().zip(&rb.near) {
+                    assert!(same_mesh(ma, mb));
+                }
+                for (ma, mb) in ra.far.iter().zip(&rb.far) {
+                    assert!(same_mesh(ma, mb));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frostfen_hub_has_bog_pools_and_ice() {
+        set_world_seed(SEED);
+        // The hub mire sits north of the cabin; the lake meadow stays clear.
+        assert!(fen_amount(FEN_CX, FEN_CZ) > 0.8);
+        assert!(fen_amount(FEN_CX, -160.0) > 0.8);
+        assert!(fen_amount(SPAWN_X, SPAWN_Z) < 0.01);
+        assert!(fen_amount(LAKE_CX, LAKE_CZ) < 0.01);
+
+        // Pool ice: submerged fen ground, walkable as ice at the water table.
+        let mut ice_pts = 0;
+        let mut x = -20.0f32;
+        while x <= 60.0 {
+            let mut z = -190.0f32;
+            while z <= -90.0 {
+                if on_ice(x, z) {
+                    ice_pts += 1;
+                    let (_fen, hub) = fen_sample(x, z);
+                    let water = fen_water_from(hub, x, z);
+                    assert!(height(x, z) < water - 0.02);
+                    assert!((ground_height(x, z) - water).abs() < 1e-4);
+                }
+                z += 2.0;
+            }
+            x += 2.0;
+        }
+        assert!(ice_pts > 40, "only {ice_pts} pool ice samples in the hub");
+
+        // The hub tile carries pool ice in its streamed mesh and bog weight in
+        // its terrain vertex uv.x.
+        let tile = build_tile(0, -2, SEED);
+        assert!(!tile.ice.indices.is_empty());
+        assert!(tile.ice_radius > 0.0);
+        let ground = &tile.terrain[0].0;
+        let bog = ground.vertices.iter().filter(|v| v.uv.x > 0.7).count();
+        assert!(
+            bog > ground.vertices.len() / 5,
+            "bog verts {bog} of {}",
+            ground.vertices.len()
+        );
+        let snowy = ground
+            .vertices
+            .iter()
+            .find(|v| v.uv.x < 0.05)
+            .expect("snow vertex");
+        let boggy = ground
+            .vertices
+            .iter()
+            .find(|v| v.uv.x > 0.95)
+            .expect("bog vertex");
+        assert!(boggy.color[2] < snowy.color[2]);
+    }
+
+    #[test]
+    fn streamed_world_covers_view_and_evicts_far_tiles() {
+        let mut w = World::build(SEED);
+        let c0 = tile_of(SPAWN_X, SPAWN_Z);
+        assert_eq!(w.center, c0);
+        for dz in -VIEW_TILES..=VIEW_TILES {
+            for dx in -VIEW_TILES..=VIEW_TILES {
+                assert!(w.tiles.contains_key(&(c0.0 + dx, c0.1 + dz)));
+            }
+        }
+        let keep_side = ((2 * KEEP_TILES + 1) * (2 * KEEP_TILES + 1)) as usize;
+        assert!(w.tiles.len() <= keep_side);
+        assert!(w.built_tiles >= 49);
+        assert!(!w.colliders.is_empty());
+        assert!((w.spawn.y - ground_height(SPAWN_X, SPAWN_Z) - 1.70).abs() < 1e-4);
+
+        // Jump far away: the view follows and the old valley tiles are evicted.
+        let (gx, gz) = (600.0f32, 600.0f32);
+        let c1 = tile_of(gx, gz);
+        w.teleport(gx, gz);
+        assert_eq!(w.center, c1);
+        for dz in -VIEW_TILES..=VIEW_TILES {
+            for dx in -VIEW_TILES..=VIEW_TILES {
+                assert!(w.tiles.contains_key(&(c1.0 + dx, c1.1 + dz)));
+            }
+        }
+        assert!(!w.tiles.contains_key(&c0));
+        assert!(w.tiles.len() <= keep_side);
+        assert!(w.tiles.keys().all(|k| cheb(*k, c1) <= KEEP_TILES));
+        assert!(!w.colliders.is_empty());
+
+        // A frame tick inside the same tile changes nothing; stepping into the
+        // next tile brings the view along and keeps the near ring loaded.
+        assert!(!w.update(c1));
+        let c2 = (c1.0 + 1, c1.1);
+        assert!(w.update(c2));
+        assert_eq!(w.center, c2);
+        assert!(!w.missing_within(c2, 1));
+        assert!(w.tiles.keys().all(|k| cheb(*k, c2) <= KEEP_TILES));
+        w.settle();
+        assert!(w.tiles.keys().all(|k| cheb(*k, c2) <= KEEP_TILES));
+    }
 }

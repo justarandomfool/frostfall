@@ -112,6 +112,7 @@ impl SnowSystem {
         dt: f32,
         wind_gain: f32,
         tan_half_fov: f32,
+        night: f32,
     ) -> &Mesh {
         self.mesh.vertices.clear();
         self.mesh.indices.clear();
@@ -124,8 +125,12 @@ impl SnowSystem {
             0.0,
             ((0.40 + 0.22 * (time * 0.27).sin()) * gust_z) * wind_gain,
         );
-        let warm = vec3(1.0, 0.86, 0.66);
-        let cool = vec3(0.90, 0.94, 1.0);
+        // Daylight flakes are sun-warmed cream against cool blue; at night the
+        // whole snowfall turns to dim moonlit blue-silver.
+        let night = night.clamp(0.0, 1.0);
+        let warm = vec3(1.0, 0.86, 0.66).lerp(vec3(0.62, 0.72, 0.96), night);
+        let cool = vec3(0.90, 0.94, 1.0).lerp(vec3(0.46, 0.56, 0.82), night);
+        let dim = 1.0 - 0.20 * night;
         // Pixels per unit of angular size, for sizing the dendrite arms.
         let px_scale = (screen_height() * 0.5) / tan_half_fov.clamp(0.1, 1.5);
         for i in 0..COUNT {
@@ -181,7 +186,8 @@ impl SnowSystem {
                 * glow
                 * fade_near
                 * fade_far
-                * (1.0 - 0.30 * bokeh);
+                * (1.0 - 0.30 * bokeh)
+                * dim;
             if alpha < 0.012 {
                 continue;
             }

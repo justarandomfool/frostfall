@@ -99,7 +99,8 @@ impl Builder {
     }
 }
 
-pub fn build(seed: u32) -> Mesh {
+/// The log cabin by the lake: the one hand-placed landmark of the valley.
+pub fn cabin() -> Mesh {
     let mut b = Builder::new();
     let wood = world::srgb(0.34, 0.19, 0.10);
     let dark = world::srgb(0.16, 0.10, 0.07);
@@ -197,29 +198,136 @@ pub fn build(seed: u32) -> Mesh {
         b.box_at(at(wx, 1.90, 2.18), vec3(0.025, 0.47, 0.025), dark, 2.0);
         b.box_at(at(wx, 1.90, 2.18), vec3(0.43, 0.025, 0.025), dark, 2.0);
     }
-    let mut rng = Rng::new(seed ^ 0x913a_601d);
+    b.mesh
+}
+
+/// Append one tile's worth of undergrowth (snowfield grasses, shrubs, fallen
+/// logs, or fen reeds and bog grass) to `mesh`. Deterministic from the tile
+/// coordinate and the world seed, so workers can build tiles independently.
+pub fn append_undergrowth(mesh: &mut Mesh, tx: i32, tz: i32, seed: u32) {
+    let base = mesh.vertices.len();
+    if base > u16::MAX as usize {
+        return;
+    }
+    let mut b = Builder::new();
+    add_undergrowth(&mut b, tx, tz, seed);
+    if base + b.mesh.vertices.len() > u16::MAX as usize {
+        return;
+    }
+    mesh.vertices.extend_from_slice(&b.mesh.vertices);
+    mesh.indices
+        .extend(b.mesh.indices.iter().map(|&i| i + base as u16));
+}
+
+#[cfg(test)]
+pub fn undergrowth(tx: i32, tz: i32, seed: u32) -> Mesh {
+    let mut m = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        texture: None,
+    };
+    append_undergrowth(&mut m, tx, tz, seed);
+    m
+}
+
+fn add_undergrowth(b: &mut Builder, tx: i32, tz: i32, seed: u32) {
+    let x0 = tx as f32 * world::TILE;
+    let z0 = tz as f32 * world::TILE;
+    let mut rng = Rng::new(world::tile_seed(tx, tz, seed) ^ 0x5ca7_7e12);
+    let wood = world::srgb(0.34, 0.19, 0.10);
     let grass = world::srgb(0.45, 0.37, 0.22);
     let green = world::srgb(0.19, 0.28, 0.22);
-    for _ in 0..180 {
-        let x = rng.range(-75.0, 75.0);
-        let z = rng.range(-78.0, 55.0);
+    let snow = world::srgb(0.88, 0.92, 0.98);
+    let straw = world::srgb(0.62, 0.52, 0.30);
+    let reed = world::srgb(0.50, 0.42, 0.25);
+    let cattail = world::srgb(0.28, 0.19, 0.11);
+    let bog_moss = world::srgb(0.33, 0.36, 0.28);
+    let (center_fen, _) = world::fen_sample(x0 + world::TILE * 0.5, z0 + world::TILE * 0.5);
+    let attempts = if center_fen > 0.3 { 170 } else { 66 };
+    for _ in 0..attempts {
+        let x = rng.range(x0 + 0.6, x0 + world::TILE - 0.6);
+        let z = rng.range(z0 + 0.6, z0 + world::TILE - 0.6);
+        let kind = rng.f32();
+        let r1 = rng.f32();
+        let r2 = rng.f32();
+        let mut rng3 = Rng::new(rng.next_u32());
         if world::lake_e(x, z) < 1.25 {
             continue;
         }
+        let (fen, _) = world::fen_sample(x, z);
         let y = world::ground_height(x, z);
         let p = vec3(x, y - 0.03, z);
-        if rng.f32() < 0.18 {
+        if fen >= 0.35 {
+            // ---- Frostfen: reeds through the ice, sedge tufts, mossy tussocks
+            if world::on_ice(x, z) {
+                if r2 >= 0.84 {
+                    continue;
+                }
+                // Cattail / reed clusters pushing through the pool ice.
+                let stalks = 3 + (r1 * 4.0) as usize;
+                for _ in 0..stalks {
+                    let a = rng3.range(0.0, std::f32::consts::TAU);
+                    let lean = rng3.range(0.05, 0.22);
+                    let h = rng3.range(0.75, 1.45);
+                    let base = p + vec3(a.cos() * lean, 0.0, a.sin() * lean);
+                    let tip = base + vec3(a.cos() * lean * 1.6, h, a.sin() * lean * 1.6);
+                    b.tube(base, tip, 0.012, 0.008, reed, 4);
+                    if rng3.f32() < 0.55 {
+                        // Brown velvet cattail head below the whisper-thin tip.
+                        let head = tip - vec3(0.0, rng3.range(0.20, 0.32), 0.0);
+                        b.tube(head, head + Vec3::Y * 0.20, 0.036, 0.032, cattail, 5);
+                    }
+                }
+            } else if r2 < 0.72 {
+                // Frosted sedge tussock: a fan of tall straw / moss blades.
+                let blades = 6 + (r1 * 4.0) as usize;
+                let tall = rng3.range(0.32, 0.68);
+                for j in 0..blades {
+                    let a = j as f32 * 1.15 + rng3.range(-0.4, 0.4);
+                    let d = vec3(a.cos(), 0.0, a.sin());
+                    let bend = rng3.range(0.18, 0.42);
+                    let tip = p + d * (bend + 0.12) + Vec3::Y * (tall * rng3.range(0.7, 1.15));
+                    let side = vec3(-d.z, 0.0, d.x) * 0.042;
+                    let col = if j % 3 == 0 { bog_moss } else { straw };
+                    b.face(&[p - side, p + side, tip], col, 2.0);
+                    b.face(&[tip, p + side, p - side], col, 2.0);
+                }
+            } else {
+                // Low mossy bog tussock with a rounded snow cap resting on it.
+                let rad = rng3.range(0.22, 0.42);
+                let top_y = rng3.range(0.18, 0.32);
+                b.tube(
+                    p - Vec3::Y * 0.08,
+                    p + Vec3::Y * top_y,
+                    rad,
+                    rad * 0.54,
+                    bog_moss,
+                    6,
+                );
+                b.tube(
+                    p + Vec3::Y * (top_y - 0.04),
+                    p + Vec3::Y * (top_y + rng3.range(0.10, 0.17)),
+                    rad * 0.66,
+                    rad * 0.36,
+                    snow,
+                    6,
+                );
+            }
+            continue;
+        }
+        // ---- Snowfield undergrowth (unchanged mix from the valley floor)
+        if kind < 0.18 {
             // Low, snow-tipped shrubs with branching stems.
             for j in 0..5 {
-                let a = j as f32 * 1.2566 + rng.f32() * 0.4;
-                let tip = p + vec3(a.cos() * 0.36, rng.range(0.30, 0.62), a.sin() * 0.36);
+                let a = j as f32 * 1.2566 + rng3.f32() * 0.4;
+                let tip = p + vec3(a.cos() * 0.36, rng3.range(0.30, 0.62), a.sin() * 0.36);
                 b.tube(p, tip, 0.025, 0.008, wood, 4);
                 b.box_at(tip, vec3(0.10, 0.075, 0.10), green, 2.0);
                 b.box_at(tip + Vec3::Y * 0.065, vec3(0.095, 0.026, 0.095), snow, 2.0);
             }
-        } else if rng.f32() < 0.13 {
-            let dir = vec3(rng.range(-1.0, 1.0), 0.0, rng.range(-1.0, 1.0)).normalize_or_zero();
-            let end = p + dir * rng.range(1.3, 2.8);
+        } else if kind < 0.30 {
+            let dir = vec3(rng3.range(-1.0, 1.0), 0.0, rng3.range(-1.0, 1.0)).normalize_or_zero();
+            let end = p + dir * rng3.range(1.3, 2.8);
             let end = vec3(end.x, world::ground_height(end.x, end.z) + 0.10, end.z);
             b.tube(p + Vec3::Y * 0.10, end, 0.14, 0.09, wood, 7);
             b.tube(
@@ -232,9 +340,9 @@ pub fn build(seed: u32) -> Mesh {
             );
         } else {
             for j in 0..5 {
-                let a = j as f32 * 1.2566 + rng.f32();
+                let a = j as f32 * 1.2566 + rng3.f32();
                 let d = vec3(a.cos(), 0.0, a.sin());
-                let tip = p + d * rng.range(0.12, 0.30) + Vec3::Y * rng.range(0.22, 0.55);
+                let tip = p + d * rng3.range(0.12, 0.30) + Vec3::Y * rng3.range(0.22, 0.55);
                 let side = vec3(-d.z, 0.0, d.x) * 0.025;
                 let col = if j % 3 == 0 { green } else { grass };
                 b.face(&[p - side, p + side, tip], col, 2.0);
@@ -242,7 +350,6 @@ pub fn build(seed: u32) -> Mesh {
             }
         }
     }
-    b.mesh
 }
 
 pub fn birds(time: f32) -> Mesh {
@@ -298,12 +405,23 @@ fn puff(mesh: &mut Mesh, p: Vec3, right: Vec3, up: Vec3, radius: f32, alpha: f32
     mesh.indices
         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
-pub fn vapour(time: f32, eye: Vec3, forward: Vec3, right: Vec3, up: Vec3) -> Mesh {
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let f = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
+    [f(0), f(1), f(2)]
+}
+
+/// Chimney smoke and the player's breath. `night` (0 day, 1 night) dims the
+/// puffs to moonlit blue-grey.
+pub fn vapour(time: f32, eye: Vec3, forward: Vec3, right: Vec3, up: Vec3, night: f32) -> Mesh {
     let mut mesh = Mesh {
         vertices: Vec::new(),
         indices: Vec::new(),
         texture: None,
     };
+    let smoke = mix_rgb([200, 208, 220], [88, 102, 134], night);
+    let breath = mix_rgb([220, 228, 240], [100, 114, 146], night);
+    let glow = 1.0 - 0.22 * night.clamp(0.0, 1.0);
     let x = CABIN_X + 1.35;
     let z = CABIN_Z - 0.70;
     let y = world::ground_height(CABIN_X, CABIN_Z) + 5.18;
@@ -314,24 +432,16 @@ pub fn vapour(time: f32, eye: Vec3, forward: Vec3, right: Vec3, up: Vec3) -> Mes
             y + t * 7.0,
             z + t * 1.5,
         );
-        let a = (std::f32::consts::PI * t).sin() * 0.19;
-        puff(&mut mesh, p, right, up, 0.12 + t * 0.95, a, [200, 208, 220]);
+        let a = (std::f32::consts::PI * t).sin() * 0.19 * glow;
+        puff(&mut mesh, p, right, up, 0.12 + t * 0.95, a, smoke);
     }
     // A short exhale every few seconds, carried away by the wind.
     for i in 0..9 {
         let t = (time * 0.48 + i as f32 / 9.0).fract();
-        let a = (std::f32::consts::PI * t).sin().powi(2) * 0.055;
+        let a = (std::f32::consts::PI * t).sin().powi(2) * 0.055 * glow;
         let p = eye + forward * (0.32 + t * 0.90) - up * (0.20 + t * 0.08)
             + right * (t * t * 0.19 + (i as f32 * 2.4).sin() * t * 0.12);
-        puff(
-            &mut mesh,
-            p,
-            right,
-            up,
-            0.035 + t * 0.16,
-            a,
-            [220, 228, 240],
-        );
+        puff(&mut mesh, p, right, up, 0.035 + t * 0.16, a, breath);
     }
     mesh
 }
@@ -355,11 +465,19 @@ mod tests {
 
     #[test]
     fn generated_scenery_has_valid_geometry() {
-        let mesh = build(20261230);
-        assert!(!mesh.indices.is_empty());
-        assert_valid(&mesh);
+        let cabin = cabin();
+        assert!(!cabin.indices.is_empty());
+        assert_valid(&cabin);
+        // A snowfield tile and a Frostfen tile both produce valid undergrowth.
+        let meadow = undergrowth(0, 0, 20261230);
+        let fen = undergrowth(0, -2, 20261230);
+        assert!(!meadow.indices.is_empty());
+        assert!(!fen.indices.is_empty());
+        assert_valid(&meadow);
+        assert_valid(&fen);
         assert_valid(&birds(12.0));
         let eye = vec3(0.0, 2.0, 0.0);
-        assert_valid(&vapour(1.0, eye, -Vec3::Z, Vec3::X, Vec3::Y));
+        assert_valid(&vapour(1.0, eye, -Vec3::Z, Vec3::X, Vec3::Y, 0.0));
+        assert_valid(&vapour(1.0, eye, -Vec3::Z, Vec3::X, Vec3::Y, 1.0));
     }
 }

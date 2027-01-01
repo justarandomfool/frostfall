@@ -3,22 +3,25 @@
 [![Rust](https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![macroquad](https://img.shields.io/badge/engine-macroquad%200.4-blue)](https://macroquad.rs/)
 [![Assets](https://img.shields.io/badge/runtime%20assets-0%20files%20(pure%20code)-brightgreen)](#why-pure-code)
-[![Size](https://img.shields.io/badge/exe%20size-1.12%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
-[![Download](https://img.shields.io/badge/zip%20size-~566%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Size](https://img.shields.io/badge/exe%20size-1.27%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Download](https://img.shields.io/badge/zip%20size-~630%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![Made with AI](https://img.shields.io/badge/made%20with-AI-8A2BE2)](#credits--transparency)
 [![Release](https://img.shields.io/github/v/release/justarandomfool/frostfall?label=latest)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20x64%20%7C%20Linux%20ARM64-0078D6?logo=windows)](https://github.com/justarandomfool/frostfall/releases/latest)
 
-A first-person winter walk through a procedurally generated snow forest: a frozen
-lake, tall snow-laden pines, jagged alpine peaks, low-lying volumetric valley
-fog, soft blue shadows, a low golden sun, drifting crystal snow and quiet,
-fully synthesised sound.
+A first-person winter walk through a procedurally generated snow forest that
+never ends: a frozen lake, tall snow-laden pines, the Frostfen — a frozen birch
+mire of exposed bog and ice pools north of the cabin — jagged alpine peaks,
+low-lying volumetric valley fog, soft blue shadows, a low golden sun, drifting
+crystal snow, quiet fully synthesised sound, and a moonlit aurora night a
+keypress away.
 
 Built in Rust with [macroquad](https://macroquad.rs). **Every** thing you see and
 hear — terrain, lake, mountains, trees, rocks, sky, snowflakes, shaders, the
 window icon, and all audio — is generated in pure code at start-up. **There are
-no runtime asset files** in the repository or the release binary.
+no runtime asset files** in the repository or the release binary; optional
+settings live in a plain-text `frostfall.cfg` beside the executable.
 
 > **Made with AI:** This game was built using AI coding assistants, directed,
 > playtested, and iterated on interactively for visuals, sound, and performance.
@@ -32,9 +35,10 @@ external shader files exist anywhere in this repo. Everything is computed from a
 single deterministic seed (`20261230` by default — press `R` in-game for a new
 forest, or pass `--seed <N>`):
 
-- **~1.12 MB standalone Windows executable** (statically linked CRT via `+crt-static`)
+- **~1.27 MB standalone Windows executable** (statically linked CRT via `+crt-static`)
 - **Zero external asset folder** — download `frostfall.exe` and double-click
-- **Fast cold start** — the entire world builds in ~0.1 s and synthesises 15 WAV buffers in memory
+- **Fast cold start** — the opening vista (61 streamed tiles, ~5,800 trees) builds in ~0.5 s on the target laptop; the rest of the endless world streams in while you walk
+- **Settings outside the binary** — the game only writes a small `frostfall.cfg` beside the exe on first interactive run; `--shot` and `--bench` never write anything
 
 The only non-code files are desktop-integration metadata for Linux application
 menus (`packaging/linux/`: a `.desktop` launcher, an SVG icon, and an install
@@ -55,6 +59,20 @@ script). They are not read by the game.
 - **A place to walk to** — a snow-roofed log cabin across the lake with lit
   windows and drifting chimney smoke, footprints trailing behind you, visible
   breath in the cold air, and birds wheeling over the clearing.
+- **Frostfen** — a frozen birch mire north of the cabin: wind-scoured frost and
+  exposed dark peat around ice-locked pools, cattails and sedge pushing through
+  the ice, and some 75 snow-laden downy birches (white banded trunks, arching
+  snow-lined boughs and hanging twig veils) instead of pines.
+- **An endless world** — 84 m tiles are generated on background threads and
+  streamed around you (a 7×7-tile view with a prefetch ring), so you can keep
+  walking past the mountain ring into rolling forest, wild fens and procedural
+  ranges forever. The opening valley is unchanged from v0.4.1.
+- **Night mode** — press `N` for an instant switch to a moonlit winter night:
+  a full moon, aurora ribbons, stars, moon-cast shadows, blue-lit snow, glowing
+  lake and pool ice, and night-tinted snowfall. The day look is untouched.
+- **Optional `frostfall.cfg`** — a commented settings file beside the exe with
+  `unlocked_fps` and `night_mode`, overridable from the command line. Missing
+  or malformed entries fall back to built-in defaults with a console note.
 - **Living forest and ice** — pines sway gently in the wind while their shadows
   stay anchored to the cached shadow map, dead grass, shrubs and fallen logs
   break up the snow, and the trees around the lake reflect in the ice.
@@ -75,7 +93,42 @@ script). They are not read by the game.
 
 ## Changelog
 
-### `v0.4.1` — Current release
+### `v0.5.0` — Current release
+- **New biome — Frostfen:** a frozen birch mire north of the cabin. A low bowl of
+  wind-scoured frost and exposed peat around ice-locked pools (with snow drifts,
+  cracks and reeds), frosted sedge tussocks and cattails, and ~75 downy birches
+  replacing the pines. Bog ground is blended and shaded per pixel; pool ice joins
+  the existing lake ice pass.
+- **Endless world:** the handcrafted valley (spawn, lake, cabin, mountain ring)
+  keeps its layout, but the terrain is now a grid of 84 m tiles built on worker
+  threads and streamed around the player: 7×7 tiles in view, a prefetch ring
+  beyond it, up to 9×9 kept in memory. Walking away from the valley reveals
+  rolling snowy forest, wild fens with their own pools and birches, and, past
+  the ring, endless procedural mountain ranges.
+- **Night mode:** press `N` in game (or start with `--night`) to toggle a
+  moonlit night: full moon, aurora ribbons, stars, cool blue snow and fog,
+  moon-cast shadows, glowing ice reflections, and a night grade. The golden day
+  look is byte-for-byte the v0.4.1 palette.
+- **Optional config file:** `frostfall.cfg` beside the executable (never
+  embedded, so the exe grows only with the new features). Keys:
+  `unlocked_fps` (default `true`) and `night_mode` (default `false`); comments,
+  BOM, `yes/no/1/0/on/off` spellings and friendly notes for unknown keys or bad
+  values. A commented template is written on first interactive run only.
+- **Command line:** `--config <path>`, `--noconfig`, `--night`, `--day` (flags
+  override the config file); `--pose` accepts an optional fifth `lift` value
+  for survey shots; `--shot` / `--bench` never write a config template.
+- **Smoother streaming:** tile workers run below normal priority, GPU tile
+  uploads and evictions are budgeted to at most one tile each per frame, and
+  the shadow map refreshes only when a new tile enters the view. On the MX330,
+  20 s scripted walk/sprints from spawn to Frostfen cross six tile boundaries
+  at ~114–120 fps average, with the slowest frame around 24 ms (none above
+  33 ms).
+- **New geometry:** redesigned snow-laden birch (banded white trunk, arching
+  boughs, snow ridges, hanging twig strands), plus unit tests covering config
+  parsing/loading, tile build determinism, Frostfen pools/ice and world
+  streaming.
+
+### `v0.4.1`
 - Replaced the sky dome with full-screen view rays so the sky always covers the
   viewport, including at the edges on Linux/Mesa drivers.
 - FPS is unlocked by default. Use `--vsync` to synchronize to your display.
@@ -127,7 +180,7 @@ script). They are not read by the game.
 
 ## System requirements
 
-These are estimated hardware targets for v0.4.1. Actual performance depends on
+These are estimated hardware targets for v0.5.0. Actual performance depends on
 GPU drivers, resolution and scene complexity.
 
 | | Minimum | Recommended |
@@ -139,11 +192,15 @@ GPU drivers, resolution and scene complexity.
 | Storage | 10 MB free for the standalone game | 10 MB free, plus runtime space if using Flatpak |
 | Display | 1280×720 | 1920×1080 |
 
-The minimum target is 720p. On the MX330, v0.4.1 measured about 133 FPS at
-1920×1080 fullscreen (the lake panorama, its slowest view) and 246–265 FPS at
-1280×720, so 60 FPS is comfortable on that class of GPU. On Intel UHD Graphics
-at 1280×720, a fixed lake view measured 149 FPS in v0.4.0 (up from 46.7 FPS in
-v0.3.0). Older integrated GPUs may still prefer 720p for a steady 60 FPS.
+The minimum target is 720p. On the MX330, v0.5.0 measured about 103–116 FPS at
+1920×1080 fullscreen in panoramas (the Frostfen hub is the slowest at ~104 FPS
+and the night panorama is ~103 FPS) and ~222 FPS at 1280×720, so 60 FPS is
+comfortable on that class of GPU. The world now holds about four times as many
+tiles as v0.4.1 (61 streamed tiles versus 16 chunks), which accounts for the
+roughly 10–15% drop from v0.4.1's 133–137 FPS. On Intel UHD Graphics at
+1280×720, a fixed lake view measured 149 FPS in v0.4.0 (up from 46.7 FPS in
+v0.3.0); v0.5.0's larger world will be slower there, so older integrated GPUs
+may prefer 720p for a steady 60 FPS.
 
 Linux requires X11 or XWayland, OpenGL and an audio backend such as ALSA or
 PipeWire. Flatpak installs its required runtime separately and needs extra disk
@@ -156,7 +213,7 @@ Grab the ready-to-play build from the [Releases page](https://github.com/justara
 ### Windows 10/11 x64
 - **`frostfall.exe`** — single self-contained executable.
   No installer, no asset files, no VC++ redistributable needed.
-- **`frostfall-v0.4.1-windows-x64.zip`** — the same exe plus this README.
+- **`frostfall-v0.5.0-windows-x64.zip`** — the same exe plus this README.
 
 Double-click `frostfall.exe`, click the window once to capture the mouse, and
 walk. The game hides the empty console window automatically when launched from
@@ -176,7 +233,7 @@ launch **Frostfall** from your menu or run `frostfall`.
 # one-time: make sure the Flathub remote exists so the Freedesktop runtime can be fetched
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 # install the bundle from this release and run it
-flatpak install --user ./frostfall-0.4.1-x86_64.flatpak
+flatpak install --user ./frostfall-0.5.0-x86_64.flatpak
 flatpak run io.github.justarandomfool.Frostfall
 ```
 After the first install, **Frostfall** also appears in your application menu
@@ -186,7 +243,7 @@ Flathub automatically.
 
 **Ubuntu / Debian / Linux Mint (`.deb`)**
 ```bash
-sudo apt install ./frostfall_0.4.1_amd64.deb
+sudo apt install ./frostfall_0.5.0_amd64.deb
 ```
 
 **Fedora / RHEL / Nobara (`.rpm`)**
@@ -194,7 +251,7 @@ sudo apt install ./frostfall_0.4.1_amd64.deb
 # runtime libraries (usually already present on a desktop install)
 sudo dnf install libX11 libXi mesa-libGL alsa-lib
 # install the downloaded package
-sudo dnf install ./frostfall-0.4.1-1.x86_64.rpm
+sudo dnf install ./frostfall-0.5.0-1.x86_64.rpm
 ```
 
 **CachyOS / Arch / Manjaro (`.pkg.tar.zst`)**
@@ -202,7 +259,7 @@ sudo dnf install ./frostfall-0.4.1-1.x86_64.rpm
 # runtime libraries
 sudo pacman -S --needed libx11 libxi mesa alsa-lib
 # install the downloaded package
-sudo pacman -U ./frostfall-0.4.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./frostfall-0.5.0-1-x86_64.pkg.tar.zst
 ```
 
 **Any distro, no root (portable tarball + `install.sh`)**
@@ -219,8 +276,8 @@ system-wide. The tarball layout is `frostfall`, `install.sh`,
 `frostfall.desktop`, `frostfall.svg`, `README.md`, `LICENSE`. From a clone you
 can also `cargo install --path .`.
 
-**Release files:** `frostfall_0.4.1_amd64.deb`, `frostfall-0.4.1-1.x86_64.rpm`,
-`frostfall-0.4.1-1-x86_64.pkg.tar.zst`, `frostfall-0.4.1-x86_64.flatpak`,
+**Release files:** `frostfall_0.5.0_amd64.deb`, `frostfall-0.5.0-1.x86_64.rpm`,
+`frostfall-0.5.0-1.x86_64.pkg.tar.zst`, `frostfall-0.5.0-x86_64.flatpak`,
 `frostfall-linux-x86_64.tar.gz`.
 
 ### Linux ARM64 (Raspberry Pi 4/5 64-bit, ARM laptops/servers, Asahi Linux)
@@ -266,8 +323,9 @@ cargo run --release
 The compiled executable lands at `target\release\frostfall.exe` (Windows) or
 `target/release/frostfall` (Linux).
 
-The Windows release binary is about **1.1 MB** and statically links the C runtime
-(`.cargo/config.toml` sets `+crt-static`), so it is a single standalone file.
+The Windows release binary is about **1.27 MB** (1,333,248 bytes) and statically
+links the C runtime (`.cargo/config.toml` sets `+crt-static`), so it is a single
+standalone file. Settings, if you use them, live in `frostfall.cfg` beside it.
 
 > **Laptop with two GPUs?** On hybrid laptops Windows may start the game on the
 > integrated GPU. This project was benchmarked on the NVIDIA GeForce MX330 after
@@ -284,19 +342,23 @@ The Windows release binary is about **1.1 MB** and statically links the C runtim
 | Mouse | Look around |
 | `Shift` | Stride (faster walk) |
 | `M` | Mute / unmute sound |
+| `N` | Toggle night / day (moonlit aurora night with blue snow and moon shadows) |
 | `Esc` | Pause and release the mouse; click to continue |
 | `F3` | Toggle FPS counter |
 | `F11` | Toggle fullscreen |
-| `R` | Grow a new forest (new seed; also re-rolls the valley hills) |
+| `R` | Grow a new forest at the spawn point (new seed; also re-rolls the valley hills) |
 
 Walk down the open meadow from the clearing to reach the frozen lake. Footsteps
-change from crunchy snow to crisp ice once you step onto it.
+change from crunchy snow to crisp ice once you step onto it. Head north past the
+cabin to find **Frostfen**: follow the exposed dark bog and white birches to its
+ice pools, then keep going — the forest, wild fens and mountain ranges continue
+in every direction.
 
 ---
 
 ## Benchmark (60 fps target)
 
-### v0.4.1 on the target laptop (MX330)
+### v0.5.0 on the target laptop (MX330)
 
 Measured on the target laptop:
 
@@ -304,29 +366,34 @@ Measured on the target laptop:
 - **GPU:** NVIDIA GeForce MX330, 2 GB (OpenGL renderer: `NVIDIA GeForce MX330/PCIe/SSE2`)
 - **OS:** Windows 11
 - **Resolution:** Native HiDPI 1920 x 1080 default (`high_dpi: true`; 1920 x 1050 windowed on a 1080p display at 150% DPI scaling, 1920 x 1080 fullscreen with `F11` / `--fullscreen`)
-- **Build:** `cargo build --release` (opt-level 3, fat LTO, panic abort, stripped), vsync off
+- **Build:** `cargo build --release` (opt-level 3, fat LTO, panic abort, stripped), vsync off, no config file (`--noconfig`)
 
-| Scenario | Resolution | v0.3.0 avg FPS | v0.4.1 avg FPS | 1% low FPS | Median frame | 99th pct frame |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Forest walk + sound (12 s, fullscreen) | 1920 x 1080 | 55.7 | **132.8** | 99 | 7.41 ms | 10.11 ms |
-| Spawn 360-degree panorama (11.5 s, fullscreen) | 1920 x 1080 | 53.8 | **136.9** | 108 | 7.24 ms | 9.22 ms |
-| On the frozen lake, 360-degree panorama (11.5 s, fullscreen) - **worst view** | 1920 x 1080 | 50.1 | **132.9** | 107 | 7.51 ms | 9.37 ms |
-| Spawn 360-degree panorama (11.5 s, windowed) | 1280 x 720 | 74.6 | **264.5** | 197 | 3.73 ms | 5.08 ms |
-| Lake 360-degree panorama (11.5 s, windowed) | 1280 x 720 | 71.5 | **246.1** | 185 | 4.05 ms | 5.41 ms |
+| Scenario | Resolution | v0.4.1 avg FPS | v0.5.0 avg FPS | 1% low FPS | Median frame | 99th pct frame | Slowest frame |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Forest walk + sound (12 s, fullscreen) | 1920 x 1080 | 132.8 | **119.9** | 89 | 8.22 ms | 11.19 ms | 19.31 ms |
+| Spawn 360-degree panorama (11.5 s, fullscreen) | 1920 x 1080 | 136.9 | **115.9** | 91 | 8.52 ms | 10.96 ms | 12.47 ms |
+| Frozen lake panorama (11.5 s, fullscreen) | 1920 x 1080 | 132.9 | **109.3** | 88 | 9.06 ms | 11.37 ms | 11.95 ms |
+| Frostfen hub panorama (11.5 s, fullscreen) - **slowest view** | 1920 x 1080 | — | **103.8** | 90 | 9.60 ms | 11.12 ms | 12.57 ms |
+| Spawn panorama at night (11.5 s, fullscreen) | 1920 x 1080 | — | **102.8** | 89 | 9.66 ms | 11.27 ms | 11.90 ms |
+| Scripted 20 s walk/sprint toward Frostfen (6 tile boundaries) | 1920 x 1050 | — | **113.8–120.0** | 89–92 | 8.3–8.8 ms | 10.9–11.2 ms | 21.3–23.9 ms |
+| Spawn 360-degree panorama (11.5 s, windowed) | 1280 x 720 | 264.5 | **221.9** | 147 | 4.38 ms | 6.78 ms | 7.45 ms |
+| Lake 360-degree panorama (11.5 s, windowed) | 1280 x 720 | 246.1 | **222.3** | 160 | 4.47 ms | 6.25 ms | 14.30 ms |
 
-v0.4.1 is 2.4-2.7x faster than v0.3.0 at 1920 x 1080 and 3.4-3.5x faster at
-1280 x 720 on the same machine, thanks to the cached shadow map, 64 smaller tree
-regions, immutable GPU world buffers, the 80% scene buffer and the near-first
-draw order. No benchmark frame reached 20 ms (slowest single frame: 11.4 ms),
-and `--vsync` holds a steady **60.0 FPS**. Portrait 1080 x 1920 has the same
-pixel count as 1920 x 1080.
+Every 1080p panorama stayed under 13 ms on its slowest frame, and `--vsync`
+holds a steady **60.0 FPS**. The v0.5.0 world holds about four times as many
+tiles as v0.4.1 (61 streamed tiles, ~5,800 trees versus 16 chunks, ~880 trees
+per chunk), which explains the roughly 10–15% drop in average FPS. Streaming
+gates new tile uploads and evictions to one tile each per frame and runs tile
+workers at below-normal priority; the 20 s scripted walk/sprint crosses six
+tile boundaries with a handful of ~21–24 ms frames and none above 33 ms.
+Portrait 1080 x 1920 has the same pixel count as 1920 x 1080.
 
 ### Intel UHD Graphics (720p, fixed lake view, 6 s)
 
 On Intel UHD Graphics at 1280x720, a fixed lake view measured **46.7 FPS** in
-v0.3.0 and **149.2 FPS** in v0.4.0; the 1% lows were approximately 39 and 114
-FPS. Those are local measurements on the Intel machine; v0.4.1 keeps the same
-renderer and only changes the sky pass.
+v0.3.0, **149.2 FPS** in v0.4.0 and **149 FPS** in v0.4.1 (1% lows ~39 and 114
+FPS). v0.5.0 holds a larger streamed world, so older integrated GPUs may prefer
+720p for a steady 60 FPS.
 
 Reproduce with `bench.ps1` (or run `target\release\frostfall.exe` with the flags
 shown below):
@@ -335,52 +402,70 @@ shown below):
 powershell -ExecutionPolicy Bypass -File .\bench.ps1
 
 # or individually:
-.\target\release\frostfall.exe --bench 12 --sound
-.\target\release\frostfall.exe --bench 10 --vsync
-.\target\release\frostfall.exe --bench 11.5 --pose "-3,-22,0,1" --spin
-.\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin
-.\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin --size 1280x720
+.\target\release\frostfall.exe --bench 12 --sound --noconfig
+.\target\release\frostfall.exe --bench 10 --vsync --noconfig
+.\target\release\frostfall.exe --bench 11.5 --pose "-3,-22,0,1" --spin --noconfig
+.\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin --noconfig
+.\target\release\frostfall.exe --bench 11.5 --pose "22,-130,185,-4" --spin --noconfig
+.\target\release\frostfall.exe --bench 11.5 --night --pose "-3,-22,0,1" --spin --noconfig
 ```
 
-`--bench` runs with vsync off and prints avg / p50 / p95 / p99 / max, ~1% low,
-slow-frame counts and the OpenGL renderer name; add `--vsync` to keep display
-pacing on and see the real 60 FPS lock (and `--fullscreen` to force 1920 x 1080
-on a 150% DPI display). The table's 1080p runs used `--fullscreen`; the 720p
-runs used `--size 1280x720`.
+`--bench` runs with vsync off (unless `--vsync` is given), never writes a config
+file, and prints avg / p50 / p95 / p99 / max, ~1% low, slow-frame counts and the
+OpenGL renderer name. Add `--fullscreen` to force 1920 x 1080 on a 150% DPI
+display; the 720p rows above used `--size 1280x720`.
 
 ---
 
 ## What is in the world
 
-- **Terrain** - a 336 m square rolling snow valley (2 m grid, 4 x 4 chunks) with
-  analytic normals, baked vertex ambient occlusion in the concave dips, and
-  wind-shaped albedo variation. A bowl is carved out for the frozen lake.
-  Pressing `R` reseeds the rolling hills (not the lake or mountains).
+- **Terrain** - the world is a grid of 84 m tiles (2 m grid, 42 x 42 cells each)
+  generated from the seed and streamed around the player. Tiles carry analytic
+  normals, baked vertex ambient occlusion in concave dips, wind-shaped albedo
+  and, in fens, a bog weight blended into the ground shading. The opening
+  valley keeps the v0.4.1 shape: a rolling snow valley with a bowl carved for
+  the frozen lake and a clearing for the cabin. Pressing `R` reseeds the
+  rolling hills and forest (not the lake or the hub mountains).
 - **Mountains** - an art-directed ridge skeleton rather than plain noise: a near
   massif and a far range crest, each built from overlapping ridge segments with
   sagging saddles (`(1 - d/w)^q` profiles), plus snow-plastered spurs that run
-  from the crests down to the forest floor. The mesh reaches ~2.9 km; domain
-  warping, ridged crags and gully "teeth" break up the faces, the shader puts
-  rock on steep or low slopes and snow on gentler ground, and the ridge angles
-  leave an open pass toward the low sun.
+  from the crests down to the forest floor. The hub ring reaches ~2.9 km; beyond
+  it, endless procedural ranges rise from the tile terrain. Domain warping,
+  ridged crags and gully "teeth" break up the faces, the shader puts rock on
+  steep or low slopes and snow on gentler ground, and the ridge angles leave an
+  open pass toward the low sun.
 - **Frozen lake** - an irregular ellipse of snow-dusted ice with procedural
   cracks, Fresnel sky reflection, warm sun glints and snow drifts around the
   shore. It sits below the bank and is fully walkable; your footsteps become ice
   steps on the ice sheet.
-- **Pines** - around 870-890 trees per seed, placed with clustered fractal
-  density. Near LOD trees use 10-sided smooth-shaded bough whorls (5-7 tiers by
-  height) with curved snow caps, jagged drooping rims, dark green needle hems,
-  closed watertight undersides, and a 6-sided trunk. Far LOD trees use 8-sided
-  4-tier whorls. Trees are merged into 64 regional meshes and switched by camera
-  distance. Trunks collide with the player.
+- **Frostfen** - a frozen birch mire north of the cabin: a low bowl of
+  wind-scoured frost and exposed dark peat around ice-locked pools (with snow
+  drifts, cracks and reeds), frosted sedge tussocks and cattails, and around 75
+  downy birches. Birches have banded white trunks, arching snow-lined boughs and
+  hanging twig veils. Pool ice shares the lake ice pass but disables the lake's
+  snow-bank ring. Farther from the hub the same biome recurs as smaller wild
+  fens scattered through the endless forest.
+- **Pines and birches** - the opening valley holds roughly 870-890 pines placed
+  with clustered fractal density (about 5,800 trees across the 61 streamed tiles
+  at spawn). Near LOD trees use 10-sided smooth-shaded bough whorls (5-7 tiers
+  by height) with curved snow caps, jagged drooping rims, dark green needle
+  hems, closed watertight undersides, and a 6-sided trunk; far LOD trees use
+  8-sided 4-tier whorls. Each tile merges its trees into a 2 x 2 set of
+  regional meshes switched by camera distance. Trunks collide with the player.
 - **Boulders** - noise-displaced icospheres with snow on their upward faces,
   scattered through the forest and along the lakeshore.
+- **Night mode** - `N` (or `--night`, or `night_mode = true`) swaps the golden
+  day for a moonlit night: a full moon, aurora ribbons, stars, cool blue-lit
+  snow and fog, moon-cast shadows, glowing lake and pool ice, and night-tinted
+  snowfall. The day palette and sky are unchanged.
 - **Lighting** - low warm sun, cool sky/ground ambient, wrap lighting, snow and
   ice sparkle, soft 12-tap Vogel-disk PCF shadows from a 2048 x 2048 packed-depth
   shadow map that follows the player and snaps to texels, plus low-lying
-  volumetric valley fog with warm sun shafts.
+  volumetric valley fog with warm sun shafts. At night the moon takes over as
+  the shadow-casting light and shadow strength eases slightly.
 - **Sky** - deep blue zenith, rose/lavender horizon fading to amber at the sun,
-  sun disc and halo, slow procedural cirrus.
+  sun disc and halo, slow procedural cirrus; at night, a star field, full moon
+  with halo and drifting aurora bands in the north.
 - **Snow** - 5000 camera-wrapped flakes simulated on the CPU as camera-facing
   soft crystal particles drawn after fog/post that catch warm light toward the
   sun. Each flake is depth-tested against the opaque scene, so snow behind a
@@ -417,6 +502,33 @@ The HUD is laid out for a 1280 x 700 logical reference and scaled by the short
 edge of the window; in square or portrait windows the vertical FOV widens (up to
 90 degrees) to keep at least a 70-degree horizontal view.
 
+### Settings file (`frostfall.cfg`)
+
+Optional plain-text settings live in `frostfall.cfg` **beside the executable**
+(not embedded in it, so the download stays small). On the first interactive run
+the game writes a commented template and reads it on every later start. Delete
+the file to return to defaults. `--shot` and `--bench` never create or modify it.
+
+```ini
+# Unlocked frame rate: true renders as fast as the GPU allows (default);
+# false syncs to the display refresh rate. Flags: --novsync / --vsync.
+unlocked_fps = true
+
+# Night mode: true starts under a moonlit aurora sky; false is the golden
+# winter day (default). In game: N toggles. Flags: --night / --day.
+night_mode = false
+```
+
+- Keys are case-insensitive and `-` / `_` are interchangeable.
+- Values accept `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`,
+  `enable(d)`/`disable(d)`.
+- `#` starts a comment; blank lines and a UTF-8 BOM are fine.
+- Unknown keys or bad values are reported on the console and skipped; the rest
+  of the file still applies.
+- Precedence for frame pacing: `--novsync` > `--vsync` > `unlocked_fps`.
+- Precedence for lighting: `--night` / `--day` > `night_mode`.
+- `--config <path>` reads another file; `--noconfig` ignores the file entirely.
+
 ### Command line (development / benchmarks)
 
 ```
@@ -424,16 +536,20 @@ frostfall.exe [options]
 
 --shot <file.png>        render a few frames, save a screenshot and exit
 --frames <N>             frames to simulate before the screenshot (default 24)
---pose x,z,yaw_deg,pitch_deg   place the camera (used by --shot and --bench)
+--pose x,z,yaw_deg,pitch_deg[,lift]   place the camera (used by --shot and --bench)
 --seed <N>               world seed (default 20261230)
 --time <seconds>         offset for procedural animation time
 --size <WxH>             physical-pixel window size (e.g. 1920x1080, 1080x1920)
 --fullscreen             start in fullscreen mode
---novsync                disable vsync (default)
+--novsync                disable vsync (default; overrides config)
+--vsync                  enable vsync (overrides config)
+--night                  start at night (overrides config)
+--day                    start in daylight (overrides config)
+--config <path>          read settings from <path> instead of frostfall.cfg
+--noconfig               ignore any config file
 --nohud                  hide the HUD
 --bench <seconds>        walk benchmark; disables vsync unless --vsync is given
 --spin                   with --bench and --pose: hold position and turn 360+
---vsync                  enable vsync during play or benchmarks
 --sound                  start the sound bank and footsteps during --bench
 ```
 
@@ -442,6 +558,9 @@ Examples:
 ```powershell
 .\target\release\frostfall.exe --shot hero.png --frames 10
 .\target\release\frostfall.exe --shot lake.png --pose "-4,-24,-28,-4"
+.\target\release\frostfall.exe --shot fen.png --pose "22,-130,185,-4"
+.\target\release\frostfall.exe --shot fen_air.png --pose "20,-100,180,-22,38"
+.\target\release\frostfall.exe --shot night.png --night
 .\target\release\frostfall.exe --shot portrait.png --size 540x960
 .\target\release\frostfall.exe --shot fullhd.png --fullscreen
 .\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin
@@ -450,7 +569,11 @@ Examples:
 `--size` is interpreted in physical pixels and is applied when the window is
 created (no DPI-scaled resize). A 1080 x 1920 window needs a display that can
 fit it or `--fullscreen` on a portrait monitor; `--fullscreen --shot` captures
-the real fullscreen framebuffer (e.g. 1920 x 1080 on a 1080p display).
+the real fullscreen framebuffer (e.g. 1920 x 1080 on a 1080p display). The
+optional fifth `--pose` value lifts the camera that many metres above the
+ground (used for overview shots; walking is unaffected). Without a pose,
+`--bench` walks forward and strafes toward Frostfen across several tile
+boundaries.
 
 Set `FF_DEBUG=1` to print peak/RMS/loop-seam statistics for the synthesised audio.
 
@@ -461,9 +584,12 @@ Set `FF_DEBUG=1` to print peak/RMS/loop-seam statistics for the synthesised audi
 ```
 .cargo/config.toml          static C runtime for a standalone release exe (Windows)
 Cargo.toml                  macroquad (audio feature), windows-sys (native desktop helpers)
-bench.ps1                   release build + the four benchmark runs
-src/main.rs                 window config, CLI, renderer, player, HUD, desktop glue, main loop
-src/world.rs                terrain, lake, ridge-skeleton mountains, trees/LOD, rocks, collisions
+bench.ps1                   release build + the six benchmark runs
+src/main.rs                 window config, CLI, day/night look, renderer, player, HUD, main loop
+src/config.rs               optional frostfall.cfg template, parser and loader
+src/world.rs                seeded 84 m tile streaming + workers, terrain, lake, Frostfen, mountains, trees/LOD, rocks, collisions
+src/gpu.rs                  streamed GPU tile buffers, world/shadow pipelines and draw passes
+src/scenery.rs              per-tile undergrowth, cabin, chimney smoke, birds, breath, vapour
 src/shaders.rs              all GLSL (world, shadow, sky, snow, fog, post) embedded as Rust strings
 src/snow.rs                 falling-snow particle system
 src/audio.rs                WAV synthesis and playback (wind, snow steps, ice steps)
