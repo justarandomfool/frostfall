@@ -4,19 +4,21 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Frostfall</name>
-  <summary>A procedural first-person winter walk</summary>
+  <summary>A procedural first-person winter firewood hunt</summary>
   <developer id="io.github.justarandomfool">
     <name>justarandomfool</name>
   </developer>
   <description>
     <p>
-      A first-person winter walk through a procedurally generated snow forest
-      that never ends: a frozen lake, tall snow-laden pines, the Frostfen — a
-      frozen birch mire of exposed bog and ice-locked pools — jagged alpine
-      peaks, low-lying volumetric valley fog, soft blue shadows, a low golden
-      sun, drifting crystal snow and quiet, fully synthesised sound. Toggle
-      night mode for a moonlit aurora sky, or leave optional settings in a
-      plain-text frostfall.cfg beside the executable.
+      A first-person winter firewood hunt through a procedurally generated snow
+      forest that never ends: a frozen lake, tall snow-laden pines, the Frostfen
+      — a snowbound birch mire of ice-locked pools and hoarfrost birches —
+      jagged alpine peaks, low-lying volumetric valley fog, soft blue shadows,
+      a low golden sun, drifting crystal snow and quiet, fully synthesised
+      sound. Gather wood from piles or chop trees, keep the campfire burning and
+      reach the 12-log goal. Toggle night mode for a moonlit aurora sky, or
+      leave optional settings in a plain-text frostfall.cfg beside the
+      executable.
     </p>
     <p>
       Everything on screen and in the mix — terrain, lake, mountains, trees,

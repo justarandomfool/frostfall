@@ -868,17 +868,18 @@ fn snow_albedo(x: f32, z: f32) -> Vec3 {
     cool.lerp(bright, t)
 }
 
-/// Frostfen ground: wind-scoured frost, dark peat and frozen sedge patches.
-/// Kept to low frequencies so the 2 m terrain grid blends smoothly; the fine
-/// detail comes from the fragment shader.
+/// Frostfen ground: wind-scoured snow over frozen bog, pale blue ice crust and
+/// frosted sedge stubble. Kept to low frequencies so the 2 m terrain grid
+/// blends smoothly and the mire reads as part of the snowbound valley; the
+/// fine detail comes from the fragment shader.
 fn fen_albedo(x: f32, z: f32) -> Vec3 {
     let n = fbm2(x * 0.036 + 1.0, z * 0.036 + 5.0, 2, 2.0, 0.5, 0xF3D0);
     let fine = value_noise2(x * 0.145 - 3.0, z * 0.145 + 8.0, 0xF3D2);
-    let frost = srgb(0.66, 0.71, 0.78);
-    let peat = srgb(0.29, 0.27, 0.27);
-    let sedge = srgb(0.48, 0.40, 0.27);
-    let base = peat.lerp(frost, smoothstep(0.02, 0.56, n));
-    base.lerp(sedge, smoothstep(0.22, 0.80, fine) * 0.55)
+    let crust = srgb(0.64, 0.72, 0.84);
+    let snow = srgb(0.88, 0.91, 0.97);
+    let sedge = srgb(0.79, 0.79, 0.78);
+    let base = crust.lerp(snow, smoothstep(0.10, 0.62, n));
+    base.lerp(sedge, smoothstep(0.30, 0.85, fine) * 0.35)
 }
 
 /// How strongly the fen bog colour takes over from snow at a fen weight.
@@ -905,11 +906,20 @@ fn push_tri_up(idx: &mut Vec<u16>, a: u16, b: u16, c: u16) {
     idx.push(c);
 }
 
+#[derive(Clone, Copy)]
+pub struct TreeSpan {
+    pub x: f32,
+    pub z: f32,
+    near: (usize, usize, usize),
+    far: (usize, usize, usize),
+}
+
 pub struct RegionData {
     pub center: Vec3,
     pub radius: f32,
     pub near: Vec<MeshData>,
     pub far: Vec<MeshData>,
+    pub trees: Vec<TreeSpan>,
 }
 
 #[derive(Clone, Copy)]
@@ -1400,8 +1410,8 @@ fn build_tree(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
     // Reserve enough indices/vertices for the largest tree before emitting any.
     tb.ensure(640, 2400);
 
-    // Trunk (near LOD only; its top disappears inside the lowest boughs).
-    if !far {
+    // Keep trunks in both LODs so they also appear in lake reflections.
+    {
         let sides = 6usize;
         let tr = (0.022 + 0.006 * rng.f32()) * p.height;
         let top_y = p.height * 0.50;
@@ -1684,6 +1694,12 @@ fn open_clearing(x: f32, z: f32) -> bool {
     if sdx * sdx + sdz * sdz < 7.5 * 7.5 {
         return false;
     }
+    // Keep the campfire and its sitting ring free of trees and boulders.
+    let cfx = x - crate::firewood::CAMP_X;
+    let cfz = z - crate::firewood::CAMP_Z;
+    if cfx * cfx + cfz * cfz < 4.8 * 4.8 {
+        return false;
+    }
     if lake_e(x, z) < 1.20 {
         return false;
     }
@@ -1754,7 +1770,7 @@ fn birch_density(x: f32, z: f32) -> f32 {
 }
 
 /// True where a fen pool (not merely wet bog) is underfoot.
-fn on_mire_water(x: f32, z: f32) -> bool {
+pub fn on_mire_water(x: f32, z: f32) -> bool {
     let (fen, hub) = fen_sample(x, z);
     if fen < 0.40 {
         return false;
@@ -1873,10 +1889,13 @@ fn build_birch(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
     let lean = rng.range(0.015, 0.07);
     let lean_vec = vec3(lean_a.cos() * lean, 0.0, lean_a.sin() * lean);
     tb.ensure(1900, 5600);
-    let bark_white = srgb(0.90, 0.88, 0.82);
-    let bark_dark = srgb(0.17, 0.15, 0.15);
-    let twig = srgb(0.40, 0.28, 0.20) * rng.range(0.88, 1.08);
-    let twig_deep = twig * 0.76;
+    let bark_white = srgb(0.92, 0.91, 0.89);
+    let bark_dark = srgb(0.21, 0.20, 0.22);
+    // Hoarfrost coats the boughs and twigs so the crown reads silver-white
+    // against the snowy fen instead of warm autumn brown.
+    let twig = srgb(0.50, 0.47, 0.50) * rng.range(0.90, 1.06);
+    let twig_deep = twig * 0.72;
+    let rime = srgb(0.83, 0.85, 0.92);
 
     let axis_at = |t: f32| -> Vec3 {
         // Gentle S-curve lean: the trunk bows out more as it rises.
@@ -1995,23 +2014,23 @@ fn build_birch(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
             let ridge_w: Vec<f32>;
             let ridge_h: Vec<f32>;
             if far {
-                ridge_pts = vec![arc(0.06) + Vec3::Y * 0.02, arc(0.56) + Vec3::Y * 0.02];
-                ridge_w = vec![0.125 * w_scale, 0.055 * w_scale];
-                ridge_h = vec![0.09 * w_scale, 0.045 * w_scale];
+                ridge_pts = vec![arc(0.06) + Vec3::Y * 0.02, arc(0.64) + Vec3::Y * 0.02];
+                ridge_w = vec![0.125 * w_scale, 0.050 * w_scale];
+                ridge_h = vec![0.09 * w_scale, 0.042 * w_scale];
             } else {
                 ridge_pts = vec![
                     arc(0.06) + Vec3::Y * 0.02,
-                    arc(0.30) + Vec3::Y * 0.04,
-                    arc(0.58) + Vec3::Y * 0.02,
+                    arc(0.36) + Vec3::Y * 0.04,
+                    arc(0.68) + Vec3::Y * 0.02,
                 ];
-                ridge_w = vec![0.14 * w_scale, 0.105 * w_scale, 0.058 * w_scale];
-                ridge_h = vec![0.105 * w_scale, 0.085 * w_scale, 0.048 * w_scale];
+                ridge_w = vec![0.15 * w_scale, 0.105 * w_scale, 0.052 * w_scale];
+                ridge_h = vec![0.11 * w_scale, 0.085 * w_scale, 0.044 * w_scale];
             }
             birch_snow_ridge(tb, &ridge_pts, &ridge_w, &ridge_h, snow_k);
 
-            // Bare drooping twig veil: fine kite strands hanging from the
-            // outer half of the bough and past its tip.
-            let strands = if far { 1 } else { 4 };
+            // Bare drooping twig veil: fine rime-coated strands hanging from
+            // the outer half of the bough and past its tip.
+            let strands = if far { 1 } else { 3 };
             for k in 0..strands {
                 let u = if k == 0 { 1.0 } else { rng.range(0.52, 0.98) };
                 let root = arc(u);
@@ -2028,7 +2047,11 @@ fn build_birch(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
                 let sv = root - sdir * sw;
                 let ev = root + sdir * sw;
                 let nrm = (ev - sv).cross(strand_tip - sv).normalize_or_zero();
-                let col = if k % 2 == 0 { twig } else { twig_deep };
+                let col = if k % 2 == 0 {
+                    rime
+                } else {
+                    rime.lerp(twig, 0.35)
+                };
                 let v0 = tb.vert(
                     TV {
                         p: sv,
@@ -2076,7 +2099,7 @@ fn build_birch(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
             TV {
                 p: base - side,
                 n: nrm,
-                c: twig,
+                c: rime,
                 uv: vec2(0.02, 0.72),
             },
             2.0,
@@ -2085,7 +2108,7 @@ fn build_birch(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
             TV {
                 p: base + side,
                 n: nrm,
-                c: twig,
+                c: rime,
                 uv: vec2(0.02, 0.72),
             },
             2.0,
@@ -2094,7 +2117,7 @@ fn build_birch(tb: &mut TreeMesh, origin: Vec3, seed: u32, far: bool) {
             TV {
                 p: tip,
                 n: nrm,
-                c: twig_deep,
+                c: rime.lerp(twig, 0.55),
                 uv: vec2(0.02, 0.62),
             },
             2.0,
@@ -2187,8 +2210,11 @@ fn build_forest_tile(tx: i32, tz: i32, seed: u32) -> (Vec<RegionData>, Vec<Colli
             let radius = (half_cell * half_cell * 2.0 + vy * vy).sqrt() + 3.0;
             let mut near_b = TreeMesh::new();
             let mut far_b = TreeMesh::new();
+            let mut trees = Vec::with_capacity(list.len());
             for &(x, z, tree_seed, pine) in list {
                 let y = height(x, z) - 0.25;
+                let n_before = (near_b.meshes.len(), near_b.verts.len());
+                let f_before = (far_b.meshes.len(), far_b.verts.len());
                 let origin = vec3(x, y, z);
                 if pine {
                     build_tree(&mut near_b, origin, tree_seed, false);
@@ -2197,12 +2223,24 @@ fn build_forest_tile(tx: i32, tz: i32, seed: u32) -> (Vec<RegionData>, Vec<Colli
                     build_birch(&mut near_b, origin, tree_seed, false);
                     build_birch(&mut far_b, origin, tree_seed, true);
                 }
+                let span = |b: &TreeMesh, before: (usize, usize)| {
+                    let mesh = b.meshes.len();
+                    let start = if mesh == before.0 { before.1 } else { 0 };
+                    (mesh, start, b.verts.len())
+                };
+                trees.push(TreeSpan {
+                    x,
+                    z,
+                    near: span(&near_b, n_before),
+                    far: span(&far_b, f_before),
+                });
             }
             regions.push(RegionData {
                 center: vec3(cx0 + half_cell, cy, cz0 + half_cell),
                 radius,
                 near: near_b.finish(),
                 far: far_b.finish(),
+                trees,
             });
         }
     }
@@ -2464,15 +2502,16 @@ struct TileDone {
     data: TileData,
 }
 
-/// Epoch of the world that is currently alive; workers skip stale jobs.
-static ACTIVE_EPOCH: AtomicU64 = AtomicU64::new(0);
-
 #[inline]
 fn cheb(a: (i32, i32), b: (i32, i32)) -> i32 {
     (a.0 - b.0).abs().max((a.1 - b.1).abs())
 }
 
-fn spawn_worker(job_rx: Arc<Mutex<Receiver<TileJob>>>, done_tx: Sender<TileDone>) {
+/// Tile worker bound to the world epoch it was spawned for: jobs tagged with
+/// any other epoch are stale and skipped. Each world owns its workers, so
+/// building a new world (regen, or parallel test worlds) can never strand an
+/// older world's queue waiting for a reply.
+fn spawn_worker(epoch: u64, job_rx: Arc<Mutex<Receiver<TileJob>>>, done_tx: Sender<TileDone>) {
     let _ = std::thread::Builder::new()
         .name("frostfall-tile".to_owned())
         .spawn(move || {
@@ -2497,7 +2536,7 @@ fn spawn_worker(job_rx: Arc<Mutex<Receiver<TileJob>>>, done_tx: Sender<TileDone>
                         Err(_) => break,
                     }
                 };
-                if job.epoch != ACTIVE_EPOCH.load(Relaxed) {
+                if job.epoch != epoch {
                     continue;
                 }
                 let data = build_tile(job.tx, job.tz, job.seed);
@@ -2531,21 +2570,89 @@ pub struct World {
     done_rx: Receiver<TileDone>,
     pending: HashSet<(i32, i32)>,
     epoch: u64,
+    harvested: HashSet<(u32, u32)>,
+}
+
+fn hide_tree(region: &mut RegionData, tree: TreeSpan) {
+    let root = vec3(tree.x, ground_height(tree.x, tree.z) - 2.0, tree.z);
+    for (meshes, (mesh, start, end)) in [(&mut region.near, tree.near), (&mut region.far, tree.far)]
+    {
+        if let Some(data) = meshes.get_mut(mesh) {
+            for vertex in &mut data.vertices[start..end] {
+                vertex.position = root;
+            }
+        }
+    }
 }
 
 impl World {
+    pub fn nearby_trees(&self, p: Vec3) -> Vec<Vec2> {
+        let mut trees = Vec::new();
+        for tile in self.tiles.values() {
+            for region in &tile.regions {
+                if region.center.distance(p) > region.radius + 5.0 {
+                    continue;
+                }
+                for t in &region.trees {
+                    let key = (t.x.to_bits(), t.z.to_bits());
+                    if !self.harvested.contains(&key)
+                        && vec2(t.x - p.x, t.z - p.z).length_squared() < 16.0
+                    {
+                        trees.push(vec2(t.x, t.z));
+                    }
+                }
+            }
+        }
+        trees
+    }
+
+    pub fn harvest_tree(&mut self, p: Vec2) -> Option<(i32, i32)> {
+        let key = (p.x.to_bits(), p.y.to_bits());
+        if self.harvested.contains(&key) {
+            return None;
+        }
+        for (&tile_key, tile) in &mut self.tiles {
+            for region in &mut tile.regions {
+                if let Some(tree) = region
+                    .trees
+                    .iter()
+                    .copied()
+                    .find(|t| t.x == p.x && t.z == p.y)
+                {
+                    hide_tree(region, tree);
+                    tile.colliders
+                        .retain(|c| (c.x.to_bits(), c.z.to_bits()) != key);
+                    self.colliders
+                        .retain(|c| (c.x.to_bits(), c.z.to_bits()) != key);
+                    self.harvested.insert(key);
+                    return Some(tile_key);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn harvested_near(&self, p: Vec3, radius: f32) -> Vec<Vec2> {
+        self.harvested
+            .iter()
+            .filter_map(|&(x, z)| {
+                let q = vec2(f32::from_bits(x), f32::from_bits(z));
+                (q.distance_squared(vec2(p.x, p.z)) < radius * radius).then_some(q)
+            })
+            .collect()
+    }
+
     pub fn build(seed: u32) -> World {
         set_world_seed(seed);
         let (job_tx, job_rx) = channel::<TileJob>();
         let (done_tx, done_rx) = channel::<TileDone>();
         let job_rx = Arc::new(Mutex::new(job_rx));
         let epoch = EPOCH.fetch_add(1, Relaxed) + 1;
-        ACTIVE_EPOCH.store(epoch, Relaxed);
         let workers = std::thread::available_parallelism()
             .map(|n| (n.get() / 2).clamp(2, 4))
             .unwrap_or(2);
         for _ in 0..workers {
-            spawn_worker(Arc::clone(&job_rx), done_tx.clone());
+            spawn_worker(epoch, Arc::clone(&job_rx), done_tx.clone());
         }
         drop(done_tx);
         let spawn = vec3(SPAWN_X, ground_height(SPAWN_X, SPAWN_Z) + 1.70, SPAWN_Z);
@@ -2563,6 +2670,7 @@ impl World {
             job_tx,
             done_rx,
             pending: HashSet::new(),
+            harvested: HashSet::new(),
             epoch,
         };
         w.request_around(center, PREFETCH_TILES);
@@ -2611,7 +2719,20 @@ impl World {
         let visible = dist <= VIEW_TILES;
         self.built_tiles += 1;
         self.tree_count += done.data.tree_count;
-        self.tiles.insert(key, done.data);
+        let mut data = done.data;
+        for region in &mut data.regions {
+            for tree in region.trees.clone() {
+                if self
+                    .harvested
+                    .contains(&(tree.x.to_bits(), tree.z.to_bits()))
+                {
+                    hide_tree(region, tree);
+                }
+            }
+        }
+        data.colliders
+            .retain(|c| !self.harvested.contains(&(c.x.to_bits(), c.z.to_bits())));
+        self.tiles.insert(key, data);
         visible
     }
 
@@ -2668,6 +2789,13 @@ impl World {
                 r: 2.0,
             });
         }
+        // The campfire ring: stops at the stones rather than walking through
+        // the flames (interaction range still reaches over the ring).
+        self.colliders.push(Collider {
+            x: crate::firewood::CAMP_X,
+            z: crate::firewood::CAMP_Z,
+            r: 1.02,
+        });
         let c = self.center;
         for dz in -2..=2 {
             for dx in -2..=2 {
@@ -2917,5 +3045,69 @@ mod tests {
         assert!(w.tiles.keys().all(|k| cheb(*k, c2) <= KEEP_TILES));
         w.settle();
         assert!(w.tiles.keys().all(|k| cheb(*k, c2) <= KEEP_TILES));
+    }
+
+    #[test]
+    fn campfire_clearing_collider_and_tree_harvest() {
+        let mut w = World::build(SEED);
+        // The campfire ring has its own collider and nothing spawns inside
+        // the cleared ring around it.
+        assert!(
+            w.colliders
+                .iter()
+                .any(|c| { c.x == crate::firewood::CAMP_X && c.z == crate::firewood::CAMP_Z })
+        );
+        for tile in w.tiles.values() {
+            for region in &tile.regions {
+                for t in &region.trees {
+                    let dx = t.x - crate::firewood::CAMP_X;
+                    let dz = t.z - crate::firewood::CAMP_Z;
+                    assert!(
+                        dx * dx + dz * dz >= 4.8 * 4.8,
+                        "tree inside the camp clearing at ({}, {})",
+                        t.x,
+                        t.z
+                    );
+                }
+            }
+        }
+        // Chopping a tree hides it, drops its collider and leaves a stump; a
+        // second chop at the same spot is a no-op.
+        let center = w.center;
+        let mut found = None;
+        'ring: for dz in -2..=2 {
+            for dx in -2..=2 {
+                let key = (center.0 + dx, center.1 + dz);
+                if let Some(tile) = w.tiles.get(&key) {
+                    for region in &tile.regions {
+                        if let Some(t) = region.trees.first() {
+                            found = Some((key, vec2(t.x, t.z)));
+                            break 'ring;
+                        }
+                    }
+                }
+            }
+        }
+        let (tile_key, tree) = found.expect("a tree in the collider ring");
+        let probe = vec3(tree.x, ground_height(tree.x, tree.y) + 1.7, tree.y);
+        assert!(w.nearby_trees(probe).contains(&tree));
+        let has_tree_collider = |cols: &[Collider]| {
+            cols.iter()
+                .any(|c| c.x.to_bits() == tree.x.to_bits() && c.z.to_bits() == tree.y.to_bits())
+        };
+        assert!(has_tree_collider(&w.colliders));
+        assert!(has_tree_collider(&w.tiles[&tile_key].colliders));
+        let col_before = w.colliders.len();
+        let tile_before = w.tiles[&tile_key].colliders.len();
+        let key = w.harvest_tree(tree).expect("harvest returns the tile");
+        assert_eq!(key, tile_key);
+        assert!(w.tiles.contains_key(&key));
+        assert!(w.harvest_tree(tree).is_none());
+        assert!(!w.nearby_trees(probe).contains(&tree));
+        assert!(w.harvested_near(probe, 100.0).contains(&tree));
+        assert_eq!(w.colliders.len(), col_before - 1);
+        assert_eq!(w.tiles[&key].colliders.len(), tile_before - 1);
+        assert!(!has_tree_collider(&w.colliders));
+        assert!(!has_tree_collider(&w.tiles[&key].colliders));
     }
 }

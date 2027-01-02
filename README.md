@@ -3,19 +3,19 @@
 [![Rust](https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust)](https://www.rust-lang.org/)
 [![macroquad](https://img.shields.io/badge/engine-macroquad%200.4-blue)](https://macroquad.rs/)
 [![Assets](https://img.shields.io/badge/runtime%20assets-0%20files%20(pure%20code)-brightgreen)](#why-pure-code)
-[![Size](https://img.shields.io/badge/exe%20size-1.27%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
-[![Download](https://img.shields.io/badge/zip%20size-~657%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Size](https://img.shields.io/badge/exe%20size-1.34%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Download](https://img.shields.io/badge/zip%20size-~676%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![Made with AI](https://img.shields.io/badge/made%20with-AI-8A2BE2)](#credits--transparency)
 [![Release](https://img.shields.io/github/v/release/justarandomfool/frostfall?label=latest)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20x64%20%7C%20Linux%20ARM64-0078D6?logo=windows)](https://github.com/justarandomfool/frostfall/releases/latest)
 
-A first-person winter walk through a procedurally generated snow forest that
-never ends: a frozen lake, tall snow-laden pines, the Frostfen — a frozen birch
-mire of exposed bog and ice pools north of the cabin — jagged alpine peaks,
-low-lying volumetric valley fog, soft blue shadows, a low golden sun, drifting
-crystal snow, quiet fully synthesised sound, and a moonlit aurora night a
-keypress away.
+A first-person winter firewood hunt through a procedurally generated snow forest
+that never ends: a frozen lake, tall snow-laden pines, the Frostfen — a frozen
+birch mire of wind-scoured snow, ice-locked pools and hoarfrost birches north of
+the cabin — jagged alpine peaks, low-lying volumetric valley fog, soft blue
+shadows, a low golden sun, drifting crystal snow, quiet fully synthesised sound,
+a campfire to keep burning, and a moonlit aurora night a keypress away.
 
 Built in Rust with [macroquad](https://macroquad.rs). **Every** thing you see and
 hear — terrain, lake, mountains, trees, rocks, sky, snowflakes, shaders, the
@@ -35,7 +35,7 @@ external shader files exist anywhere in this repo. Everything is computed from a
 single deterministic seed (`20261230` by default — press `R` in-game for a new
 forest, or pass `--seed <N>`):
 
-- **~1.27 MB standalone Windows executable** (statically linked CRT via `+crt-static`)
+- **~1.34 MB standalone Windows executable** (statically linked CRT via `+crt-static`)
 - **Zero external asset folder** — download `frostfall.exe` and double-click
 - **Fast cold start** — the opening vista (61 streamed tiles, ~5,800 trees) builds in ~0.5 s on the target laptop; the rest of the endless world streams in while you walk
 - **Settings outside the binary** — the game only writes a small `frostfall.cfg` beside the exe on first interactive run; `--shot` and `--bench` never write anything
@@ -57,12 +57,24 @@ script). They are not read by the game.
   a 12-tap Vogel-disk PCF rotated per pixel, re-rendered only once you have
   walked a few metres from where it was last captured.
 - **A place to walk to** — a snow-roofed log cabin across the lake with lit
-  windows and drifting chimney smoke, footprints trailing behind you, visible
-  breath in the cold air, and birds wheeling over the clearing.
-- **Frostfen** — a frozen birch mire north of the cabin: wind-scoured frost and
-  exposed dark peat around ice-locked pools, cattails and sedge pushing through
-  the ice, and some 75 snow-laden downy birches (white banded trunks, arching
-  snow-lined boughs and hanging twig veils) instead of pines.
+  windows and drifting chimney smoke, footprints trailing behind you (fresh
+  dark earth in the snow that slowly fills back in with slush and snow),
+  visible breath in the cold air, and birds wheeling over the clearing.
+- **Firewood hunt and campfire** — gather bundled wood from snow-capped piles on
+  the snow, or hold `E` beside a tree to chop it down for three logs and leave a
+  stump behind. Carry them to the stone-ringed campfire near spawn and hold `E`
+  to feed it: each log burns for 20 seconds and the fire grows from embers to a
+  bright, flickering blaze that warms the snow around it — a gentle glow by day
+  and the heart of the clearing at night. The HUD tracks carried wood, the
+  12-log delivery goal, campfire distance and burn status.
+- **Roaming night wildlife** — a pair of deer and two hares wander looping
+  routes around the meadow, lakeshore and cabin after dark, with animated
+  walking legs, pale flank markings and hopping hares.
+- **Frostfen** — a frozen birch mire north of the cabin: wind-scoured snow and
+  pale frost-rimed bog pockets around ice-locked pools, snow-capped tussocks,
+  frosted sedge, and rime-coated reeds and cattails pushing through the ice,
+  with some 75 hoarfrost birches (white banded trunks, arching snow-lined
+  boughs and silvered twig veils) instead of pines.
 - **An endless world** — 84 m tiles are generated on background threads and
   streamed around you (a 7×7-tile view with a prefetch ring), so you can keep
   walking past the mountain ring into rolling forest, wild fens and procedural
@@ -74,8 +86,9 @@ script). They are not read by the game.
   `unlocked_fps` and `night_mode`, overridable from the command line. Missing
   or malformed entries fall back to built-in defaults with a console note.
 - **Living forest and ice** — pines sway gently in the wind while their shadows
-  stay anchored to the cached shadow map, dead grass, shrubs and fallen logs
-  break up the snow, and the trees around the lake reflect in the ice.
+  stay anchored to the cached shadow map, frosted grass, shrubs and a scattering
+  of fallen logs break up the snow, and the trees, boulders, undergrowth, cabin
+  and lit campfire all reflect in the lake ice.
 - **5,000 crystal snowflakes** — camera-wrapped particles drawn crisp after fog
   and post-processing, occluded by trees, terrain and rocks (so flakes never show
   through geometry) and catching warm light near the sun.
@@ -93,7 +106,41 @@ script). They are not read by the game.
 
 ## Changelog
 
-### `v0.5.1` — Current release
+### `v0.5.2` — Current release
+
+- **Firewood hunt:** bundled wood piles sit on the snow across the valley, with
+  one laid just ahead of spawn. Press `E` to collect a pile; hold `E` facing a
+  tree to chop it down for three logs — the tree disappears, its collider goes
+  with it, and a stump remains for the rest of the world's life. The HUD shows
+  carried wood, delivered total and the 12-unit goal.
+- **Campfire:** a stone-ringed campfire with charred logs sits in a cleared
+  glade beside the spawn meadow. Hold `E` there to add your carried wood: every
+  unit burns for 20 seconds, up to 12 units set the power scale, and an
+  exhausted fire relights as soon as wood is added. The flame is a cluster of
+  slim three-segment tongues grading from deep-orange roots to pale gold tips,
+  with glowing embers, drifting sparks and a flickering warm light that pools on
+  the snow (subtle by day, the main light source at night) and reflects in the
+  lake. The fire ring has its own collider, so you stop at the stones.
+- **Frostfen in winter white:** the mire is snowbound instead of autumnal — cool
+  frost and pale ice-crust ground colours, brighter rime pockets in the shader,
+  hoarfrost silver-grey birch twigs with fuller snow ridges, frosted sedge,
+  rime-capped cattails and snow-capped moss tussocks. The pool ice is unchanged.
+- **Dirt footprints:** tracks now read as trodden earth — fresh prints are warm
+  dark dirt, fade through packed blue-grey slush and blend back into the snow
+  over about 90 seconds instead of appearing as pale snow blobs.
+- **Roaming night wildlife:** deer walk elliptical routes with animated legs,
+  pale throat patches and flank markings; hares hop, with haunches, noses and
+  cream inner ears.
+- **Richer ice reflections:** the reflection pass now also draws full tree
+  trunks, tile undergrowth and rock decor, the cabin and the lit campfire.
+- **Fewer fallen logs:** snowfield log undergrowth is cut to about a fifth of
+  before, leaving a light scattering instead of a field of logs.
+- **Plumbing and tests:** tile workers are bound to their own world's epoch (a
+  new world never waits on stale workers), campfire and firewood state reset on
+  `R`, and unit tests cover the collect → deposit → chop loop, campfire
+  clearance, tree harvesting, collider removal and scenery geometry validity.
+
+### `v0.5.1`
 - Closed the cabin roof and gables, adding rafters, snow rolls and icicles.
 - Added soft bloom, warm cabin lighting, richer night skies and procedural night wildlife.
 - Full-resolution rendering is now the default. Sustained frame rates below 58 FPS reduce the 3D render scale gradually, and sustained rates above 72 FPS restore it. The HUD stays sharp.
@@ -186,7 +233,7 @@ script). They are not read by the game.
 
 ## System requirements
 
-These are estimated hardware targets for v0.5.0. Actual performance depends on
+These are estimated hardware targets for v0.5.2. Actual performance depends on
 GPU drivers, resolution and scene complexity.
 
 | | Minimum | Recommended |
@@ -198,15 +245,14 @@ GPU drivers, resolution and scene complexity.
 | Storage | 10 MB free for the standalone game | 10 MB free, plus runtime space if using Flatpak |
 | Display | 1280×720 | 1920×1080 |
 
-The minimum target is 720p. On the MX330, v0.5.0 measured about 103–116 FPS at
-1920×1080 fullscreen in panoramas (the Frostfen hub is the slowest at ~104 FPS
-and the night panorama is ~103 FPS) and ~222 FPS at 1280×720, so 60 FPS is
-comfortable on that class of GPU. The world now holds about four times as many
-tiles as v0.4.1 (61 streamed tiles versus 16 chunks), which accounts for the
-roughly 10–15% drop from v0.4.1's 133–137 FPS. On Intel UHD Graphics at
-1280×720, a fixed lake view measured 149 FPS in v0.4.0 (up from 46.7 FPS in
-v0.3.0); v0.5.0's larger world will be slower there, so older integrated GPUs
-may prefer 720p for a steady 60 FPS.
+The minimum target is 720p. On the MX330, v0.5.2 averaged 79–88 FPS at
+1920×1080 fullscreen in day panoramas and 65–71 FPS at night, with the slowest
+scenario being the night campfire glade at 65 FPS average (54 FPS 1% low),
+so 60 FPS is comfortable on that class of GPU. On Intel UHD Graphics at
+1280×720, a fixed lake view measured 149 FPS in v0.4.1, and v0.5.1 spawn
+panoramas measured 113.8 FPS (day) and 97.8 FPS (night) at 720p; the larger
+world, bloom and fire geometry since v0.4.1 mean older integrated GPUs may
+prefer 720p for a steady 60 FPS.
 
 Linux requires X11 or XWayland, OpenGL and an audio backend such as ALSA or
 PipeWire. Flatpak installs its required runtime separately and needs extra disk
@@ -219,7 +265,7 @@ Grab the ready-to-play build from the [Releases page](https://github.com/justara
 ### Windows 10/11 x64
 - **`frostfall.exe`** — single self-contained executable.
   No installer, no asset files, no VC++ redistributable needed.
-- **`frostfall-v0.5.1-windows-x64.zip`** — the same exe plus this README.
+- **`frostfall-v0.5.2-windows-x64.zip`** — the same exe plus this README (~676 KB).
 
 Double-click `frostfall.exe`, click the window once to capture the mouse, and
 walk. The game hides the empty console window automatically when launched from
@@ -239,7 +285,7 @@ launch **Frostfall** from your menu or run `frostfall`.
 # one-time: make sure the Flathub remote exists so the Freedesktop runtime can be fetched
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 # install the bundle from this release and run it
-flatpak install --user ./frostfall-0.5.1-x86_64.flatpak
+flatpak install --user ./frostfall-0.5.2-x86_64.flatpak
 flatpak run io.github.justarandomfool.Frostfall
 ```
 After the first install, **Frostfall** also appears in your application menu
@@ -249,7 +295,7 @@ Flathub automatically.
 
 **Ubuntu / Debian / Linux Mint (`.deb`)**
 ```bash
-sudo apt install ./frostfall_0.5.1_amd64.deb
+sudo apt install ./frostfall_0.5.2_amd64.deb
 ```
 
 **Fedora / RHEL / Nobara (`.rpm`)**
@@ -257,7 +303,7 @@ sudo apt install ./frostfall_0.5.1_amd64.deb
 # runtime libraries (usually already present on a desktop install)
 sudo dnf install libX11 libXi mesa-libGL alsa-lib
 # install the downloaded package
-sudo dnf install ./frostfall-0.5.1-1.x86_64.rpm
+sudo dnf install ./frostfall-0.5.2-1.x86_64.rpm
 ```
 
 **CachyOS / Arch / Manjaro (`.pkg.tar.zst`)**
@@ -265,7 +311,7 @@ sudo dnf install ./frostfall-0.5.1-1.x86_64.rpm
 # runtime libraries
 sudo pacman -S --needed libx11 libxi mesa alsa-lib
 # install the downloaded package
-sudo pacman -U ./frostfall-0.5.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./frostfall-0.5.2-1-x86_64.pkg.tar.zst
 ```
 
 **Any distro, no root (portable tarball + `install.sh`)**
@@ -282,8 +328,8 @@ system-wide. The tarball layout is `frostfall`, `install.sh`,
 `frostfall.desktop`, `frostfall.svg`, `README.md`, `LICENSE`. From a clone you
 can also `cargo install --path .`.
 
-**Release files:** `frostfall_0.5.1_amd64.deb`, `frostfall-0.5.1-1.x86_64.rpm`,
-`frostfall-0.5.1-1.x86_64.pkg.tar.zst`, `frostfall-0.5.1-x86_64.flatpak`,
+**Release files:** `frostfall_0.5.2_amd64.deb`, `frostfall-0.5.2-1.x86_64.rpm`,
+`frostfall-0.5.2-1-x86_64.pkg.tar.zst`, `frostfall-0.5.2-x86_64.flatpak`,
 `frostfall-linux-x86_64.tar.gz`.
 
 ### Linux ARM64 (Raspberry Pi 4/5 64-bit, ARM laptops/servers, Asahi Linux)
@@ -329,7 +375,7 @@ cargo run --release
 The compiled executable lands at `target\release\frostfall.exe` (Windows) or
 `target/release/frostfall` (Linux).
 
-The Windows release binary is about **1.27 MB** (1,333,248 bytes) and statically
+The Windows release binary is about **1.34 MB** (1,410,048 bytes) and statically
 links the C runtime (`.cargo/config.toml` sets `+crt-static`), so it is a single
 standalone file. Settings, if you use them, live in `frostfall.cfg` beside it.
 
@@ -347,6 +393,7 @@ standalone file. Settings, if you use them, live in `frostfall.cfg` beside it.
 | `W A S D` / arrow keys | Walk |
 | Mouse | Look around |
 | `Shift` | Stride (faster walk) |
+| `E` | Collect nearby firewood; hold to chop a tree or add wood to the campfire |
 | `M` | Mute / unmute sound |
 | `N` | Toggle night / day (moonlit aurora night with blue snow and moon shadows) |
 | `Esc` | Pause and release the mouse; click to continue |
@@ -354,61 +401,54 @@ standalone file. Settings, if you use them, live in `frostfall.cfg` beside it.
 | `F11` | Toggle fullscreen |
 | `R` | Grow a new forest at the spawn point (new seed; also re-rolls the valley hills) |
 
+Collect firewood from piles on the snow or hold `E` near a tree to harvest three units. Bring it to the campfire near spawn and hold `E` to add your carried wood. Deliver 12 units to complete the goal. Each unit burns for 20 seconds. An exhausted fire goes out and adding wood relights it. Harvested trees leave stumps and do not regrow in the current world. Press `R` to start a new world and reset progress. Deer and hares roam at night.
+
 Walk down the open meadow from the clearing to reach the frozen lake. Footsteps
 change from crunchy snow to crisp ice once you step onto it. Head north past the
-cabin to find **Frostfen**: follow the exposed dark bog and white birches to its
-ice pools, then keep going — the forest, wild fens and mountain ranges continue
-in every direction.
+cabin to find **Frostfen**: follow the frosted birches and snow-scoured hollow
+to its ice-locked pools, then keep going — the forest, wild fens and mountain
+ranges continue in every direction.
 
 ---
 
 ## Benchmark (60 fps target)
 
-### v0.5.1 local measurements
-
-Intel UHD Graphics, full-quality rendering, 6-second spawn panoramas:
-113.8 FPS day and 97.8 FPS night at 1280x720. The night panorama at
-1920x1050 averaged 52.4 FPS. Interactive play can lower the 3D render scale
-after sustained low frame rates. These measurements used `--noconfig --nohud`
-and unlocked FPS. The MX330 has not been rebenchmarked for v0.5.1.
-
-
-### v0.5.0 on the target laptop (MX330)
-
-Measured on the target laptop:
+### v0.5.2 on the target laptop (MX330, 1080p fullscreen)
 
 - **CPU:** 11th Gen Intel Core i3-1115G4 (2 cores / 4 threads)
 - **GPU:** NVIDIA GeForce MX330, 2 GB (OpenGL renderer: `NVIDIA GeForce MX330/PCIe/SSE2`)
 - **OS:** Windows 11
-- **Resolution:** Native HiDPI 1920 x 1080 default (`high_dpi: true`; 1920 x 1050 windowed on a 1080p display at 150% DPI scaling, 1920 x 1080 fullscreen with `F11` / `--fullscreen`)
-- **Build:** `cargo build --release` (opt-level 3, fat LTO, panic abort, stripped), vsync off, no config file (`--noconfig`)
+- **Display:** 1920 x 1080 fullscreen (`--fullscreen`), `high_dpi: true`
+- **Build:** `cargo build --release` (opt-level 3, fat LTO, panic abort, stripped), vsync off, no config file (`--noconfig`), full quality
 
-| Scenario | Resolution | v0.4.1 avg FPS | v0.5.0 avg FPS | 1% low FPS | Median frame | 99th pct frame | Slowest frame |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Forest walk + sound (12 s, fullscreen) | 1920 x 1080 | 132.8 | **119.9** | 89 | 8.22 ms | 11.19 ms | 19.31 ms |
-| Spawn 360-degree panorama (11.5 s, fullscreen) | 1920 x 1080 | 136.9 | **115.9** | 91 | 8.52 ms | 10.96 ms | 12.47 ms |
-| Frozen lake panorama (11.5 s, fullscreen) | 1920 x 1080 | 132.9 | **109.3** | 88 | 9.06 ms | 11.37 ms | 11.95 ms |
-| Frostfen hub panorama (11.5 s, fullscreen) - **slowest view** | 1920 x 1080 | — | **103.8** | 90 | 9.60 ms | 11.12 ms | 12.57 ms |
-| Spawn panorama at night (11.5 s, fullscreen) | 1920 x 1080 | — | **102.8** | 89 | 9.66 ms | 11.27 ms | 11.90 ms |
-| Scripted 20 s walk/sprint toward Frostfen (6 tile boundaries) | 1920 x 1050 | — | **113.8–120.0** | 89–92 | 8.3–8.8 ms | 10.9–11.2 ms | 21.3–23.9 ms |
-| Spawn 360-degree panorama (11.5 s, windowed) | 1280 x 720 | 264.5 | **221.9** | 147 | 4.38 ms | 6.78 ms | 7.45 ms |
-| Lake 360-degree panorama (11.5 s, windowed) | 1280 x 720 | 246.1 | **222.3** | 160 | 4.47 ms | 6.25 ms | 14.30 ms |
+| Scenario | Resolution | Avg FPS | 1% low FPS | Median frame | 99th pct frame | Slowest frame |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Forest walk + sound (12 s) | 1920 x 1080 | **85.6** | 69 | 11.49 ms | 14.56 ms | 26.72 ms |
+| Spawn 360-degree panorama (11.5 s) | 1920 x 1080 | **86.5** | 69 | 11.45 ms | 14.45 ms | 15.92 ms |
+| Frozen lake 360-degree panorama (11.5 s) | 1920 x 1080 | **88.3** | 73 | 11.21 ms | 13.73 ms | 14.70 ms |
+| Frostfen hub 360-degree panorama (11.5 s) | 1920 x 1080 | **79.4** | 65 | 12.57 ms | 15.32 ms | 16.03 ms |
+| Spawn 360-degree panorama at night (11.5 s) | 1920 x 1080 | **70.8** | 60 | 14.05 ms | 16.57 ms | 18.26 ms |
+| Campfire glade 360-degree panorama, day (11.5 s) | 1920 x 1080 | **81.3** | 66 | 12.19 ms | 15.11 ms | 17.05 ms |
+| Campfire glade 360-degree panorama, night (11.5 s) — **slowest view** | 1920 x 1080 | **65.0** | 54 | 15.24 ms | 18.57 ms | 20.64 ms |
+| Spawn / Frostfen / campfire night panoramas, 720p | 1279 x 720 | **161.4 / 155.5 / 130.8** | 119 / 120 / 106 | 6.20 / 6.45 / 7.63 ms | 8.42 / 8.35 / 9.43 ms | 9.65 / 9.60 / 9.97 ms |
 
-Every 1080p panorama stayed under 13 ms on its slowest frame, and `--vsync`
-holds a steady **60.0 FPS**. The v0.5.0 world holds about four times as many
-tiles as v0.4.1 (61 streamed tiles, ~5,800 trees versus 16 chunks, ~880 trees
-per chunk), which explains the roughly 10–15% drop in average FPS. Streaming
-gates new tile uploads and evictions to one tile each per frame and runs tile
-workers at below-normal priority; the 20 s scripted walk/sprint crosses six
-tile boundaries with a handful of ~21–24 ms frames and none above 33 ms.
-Portrait 1080 x 1920 has the same pixel count as 1920 x 1080.
+Every 1080p scenario averages above 60 FPS; the scripted 12 s walk with sound
+stays under 27 ms on its slowest frame (no frame above 33 ms). `--vsync` holds
+**60.0 FPS** average. Interactive play can lower the 3D render scale after
+sustained rates below 58 FPS; benchmarks keep full quality. Portrait 1080 x 1920
+has the same pixel count as 1920 x 1080. The extra streamed tiles, bloom pass,
+fire geometry and denser reflections since v0.5.0 account for the lower figures
+compared with that release.
 
-### Intel UHD Graphics (720p, fixed lake view, 6 s)
+### Earlier measurements (v0.5.1 and v0.5.0)
 
-On Intel UHD Graphics at 1280x720, a fixed lake view measured **46.7 FPS** in
-v0.3.0, **149.2 FPS** in v0.4.0 and **149 FPS** in v0.4.1 (1% lows ~39 and 114
-FPS). v0.5.0 holds a larger streamed world, so older integrated GPUs may prefer
-720p for a steady 60 FPS.
+- **Intel UHD Graphics (v0.5.1, 6 s spawn panoramas):** 113.8 FPS day and 97.8
+  FPS night at 1280x720; the night panorama at 1920x1050 averaged 52.4 FPS.
+  Earlier, a fixed lake view at 1280x720 measured 149 FPS in v0.4.1 (46.7 FPS in
+  v0.3.0). Older integrated GPUs may prefer 720p for a steady 60 FPS.
+- **MX330 (v0.5.0, 1920x1080 fullscreen, vsync off):** forest walk 119.9 FPS
+  average (89 FPS 1% low), spawn 115.9 (91), frozen lake 109.3 (88), Frostfen
+  hub 103.8 (90), night 102.8 (89); 1280x720 panoramas measured 221.9–222.3 FPS.
 
 Reproduce with `bench.ps1` (or run `target\release\frostfall.exe` with the flags
 shown below):
@@ -416,19 +456,21 @@ shown below):
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\bench.ps1
 
-# or individually:
+# or individually (add --fullscreen for the 1080p rows above):
 .\target\release\frostfall.exe --bench 12 --sound --noconfig
 .\target\release\frostfall.exe --bench 10 --vsync --noconfig
 .\target\release\frostfall.exe --bench 11.5 --pose "-3,-22,0,1" --spin --noconfig
 .\target\release\frostfall.exe --bench 11.5 --pose "-22,-42,0,0" --spin --noconfig
 .\target\release\frostfall.exe --bench 11.5 --pose "22,-130,185,-4" --spin --noconfig
 .\target\release\frostfall.exe --bench 11.5 --night --pose "-3,-22,0,1" --spin --noconfig
+.\target\release\frostfall.exe --bench 11.5 --pose "-1,-20,32,-10" --spin --noconfig
+.\target\release\frostfall.exe --bench 11.5 --night --pose "-1,-20,32,-10" --spin --noconfig
 ```
 
 `--bench` runs with vsync off (unless `--vsync` is given), never writes a config
 file, and prints avg / p50 / p95 / p99 / max, ~1% low, slow-frame counts and the
 OpenGL renderer name. Add `--fullscreen` to force 1920 x 1080 on a 150% DPI
-display; the 720p rows above used `--size 1280x720`.
+display; the 720p rows used `--size 1280x720`.
 
 ---
 
@@ -454,12 +496,12 @@ display; the 720p rows above used `--size 1280x720`.
   shore. It sits below the bank and is fully walkable; your footsteps become ice
   steps on the ice sheet.
 - **Frostfen** - a frozen birch mire north of the cabin: a low bowl of
-  wind-scoured frost and exposed dark peat around ice-locked pools (with snow
-  drifts, cracks and reeds), frosted sedge tussocks and cattails, and around 75
-  downy birches. Birches have banded white trunks, arching snow-lined boughs and
-  hanging twig veils. Pool ice shares the lake ice pass but disables the lake's
-  snow-bank ring. Farther from the hub the same biome recurs as smaller wild
-  fens scattered through the endless forest.
+  wind-scoured snow and pale frost-rimed bog pockets around ice-locked pools
+  (with snow drifts, cracks and rime-coated reeds), snow-capped moss tussocks,
+  frosted sedge, and around 75 hoarfrost birches. Birches have banded white
+  trunks, arching snow-lined boughs and silvered twig veils. Pool ice shares the
+  lake ice pass but disables the lake's snow-bank ring. Farther from the hub the
+  same biome recurs as smaller wild fens scattered through the endless forest.
 - **Pines and birches** - the opening valley holds roughly 870-890 pines placed
   with clustered fractal density (about 5,800 trees across the 61 streamed tiles
   at spawn). Near LOD trees use 10-sided smooth-shaded bough whorls (5-7 tiers
@@ -469,6 +511,16 @@ display; the 720p rows above used `--size 1280x720`.
   regional meshes switched by camera distance. Trunks collide with the player.
 - **Boulders** - noise-displaced icospheres with snow on their upward faces,
   scattered through the forest and along the lakeshore.
+- **Firewood and campfire** - bundled wood piles sit on a deterministic 6 m
+  grid across the valley (kept clear of ice, mire water, the campfire glade,
+  the cabin, trees and boulders), with one pile always laid just ahead of
+  spawn. A stone-ringed campfire with charred logs sits in a cleared glade
+  beside the spawn meadow. Each unit of firewood burns for 20 seconds, up to 12
+  units of power; the fire relights when wood is added. The flame is built from
+  slim three-segment tongues with a vertex-colour gradient from deep orange to
+  pale gold, glowing embers, drifting sparks and a flickering warm point light
+  that falls off across the snow. Chopped trees vanish from their region mesh
+  and colliders and leave a stump for the life of the world.
 - **Night mode** - `N` (or `--night`, or `night_mode = true`) swaps the golden
   day for a moonlit night: a full moon, aurora ribbons, stars, cool blue-lit
   snow and fog, moon-cast shadows, glowing lake and pool ice, and night-tinted
@@ -477,7 +529,10 @@ display; the 720p rows above used `--size 1280x720`.
   ice sparkle, soft 12-tap Vogel-disk PCF shadows from a 2048 x 2048 packed-depth
   shadow map that follows the player and snaps to texels, plus low-lying
   volumetric valley fog with warm sun shafts. At night the moon takes over as
-  the shadow-casting light and shadow strength eases slightly.
+  the shadow-casting light and shadow strength eases slightly. A lit campfire
+  adds a flickering warm point light with inverse-square falloff, gentle by day
+  and the dominant light source at night; the cabin's windows and lantern add a
+  steady warm pool of their own.
 - **Sky** - deep blue zenith, rose/lavender horizon fading to amber at the sun,
   sun disc and halo, slow procedural cirrus; at night, a star field, full moon
   with halo and drifting aurora bands in the north.
@@ -485,9 +540,10 @@ display; the 720p rows above used `--size 1280x720`.
   soft crystal particles drawn after fog/post that catch warm light toward the
   sun. Each flake is depth-tested against the opaque scene, so snow behind a
   tree, rock or ridge disappears instead of ghosting through it.
-- **Post** - compact FXAA-style edge blend, cool-shadow / warm-highlight split
-  tone, a touch of contrast and saturation, vignette and fine grain after ACES
-  tone mapping.
+- **Post** - soft quarter-resolution bloom (bright-pass, two separable blur
+  iterations) added back over an FXAA-style edge blend, cool-shadow /
+  warm-highlight split tone, a touch of contrast and saturation, vignette and
+  fine grain after ACES tone mapping.
 - **Sound** - generated and uploaded as in-memory WAV at startup, quiet by
   default:
   - a 10 second seamless wind loop built from filtered noise bands with slow
@@ -503,15 +559,22 @@ display; the 720p rows above used `--size 1280x720`.
 
 1. **Shadow pass** - scene geometry into a 2048 x 2048 RGBA8 render target,
    packing depth into four bytes with a white clear.
-2. **Scene pass** - full-screen sky (view rays, no depth) and opaque world are
+2. **Reflection pass** (only while the lake is in view) - a mirrored camera
+   renders trees and trunks, undergrowth and rock decor, the cabin and the lit
+   campfire into the lake-reflection target; the ice shader blends it by
+   Fresnel.
+3. **Scene pass** - full-screen sky (view rays, no depth) and opaque world are
    drawn into an offscreen scene target with its own depth buffer, encoding ray
-   distance in alpha.
-3. **Volumetric fog pass** - two-fifths-resolution raymarch through the valley
+   distance in alpha; campfire, piles, stumps, footprints, wildlife and birds
+   share the world pipeline.
+4. **Volumetric fog pass** - two-fifths-resolution raymarch through the valley
    mist layer with shadow-map lookups for sun shafts.
-4. **Post pass** - fullscreen triangle pair composites the fog buffer with a
-   tent filter, applies final grading to the backbuffer, then renders falling
-   snowflakes (discarding flakes whose distance is behind the opaque scene) and
-   the 2D HUD on top.
+5. **Bloom pass** - the scene target is bright-passed and downsampled to a
+   quarter-resolution buffer, then blurred with two separable iterations.
+6. **Post pass** - fullscreen triangle pair composites the fog buffer with a
+   tent filter and the bloom buffer, applies final grading to the backbuffer,
+   then renders falling snowflakes (discarding flakes whose distance is behind
+   the opaque scene) and the 2D HUD on top.
 
 The HUD is laid out for a 1280 x 700 logical reference and scaled by the short
 edge of the window; in square or portrait windows the vertical FOV widens (up to
@@ -599,13 +662,14 @@ Set `FF_DEBUG=1` to print peak/RMS/loop-seam statistics for the synthesised audi
 ```
 .cargo/config.toml          static C runtime for a standalone release exe (Windows)
 Cargo.toml                  macroquad (audio feature), windows-sys (native desktop helpers)
-bench.ps1                   release build + the six benchmark runs
+bench.ps1                   release build + the eight benchmark runs
 src/main.rs                 window config, CLI, day/night look, renderer, player, HUD, main loop
 src/config.rs               optional frostfall.cfg template, parser and loader
-src/world.rs                seeded 84 m tile streaming + workers, terrain, lake, Frostfen, mountains, trees/LOD, rocks, collisions
+src/firewood.rs             firewood hunt state: pile placement, targets, carrying, fuel and fire power
+src/world.rs                seeded 84 m tile streaming + workers, terrain, lake, Frostfen, mountains, trees/LOD, harvesting, rocks, collisions
 src/gpu.rs                  streamed GPU tile buffers, world/shadow pipelines and draw passes
-src/scenery.rs              per-tile undergrowth, cabin, chimney smoke, birds, breath, vapour
-src/shaders.rs              all GLSL (world, shadow, sky, snow, fog, post) embedded as Rust strings
+src/scenery.rs              per-tile undergrowth, cabin, campfire, wood piles, stumps, footprints, chimney smoke, birds, night wildlife, breath, vapour
+src/shaders.rs              all GLSL (world, shadow, sky, snow, fog, bloom, post) embedded as Rust strings
 src/snow.rs                 falling-snow particle system
 src/audio.rs                WAV synthesis and playback (wind, snow steps, ice steps)
 src/noise.rs                CPU value/fractal/ridged noise and a small deterministic RNG

@@ -5,6 +5,7 @@
 
 mod audio;
 mod config;
+mod firewood;
 mod gpu;
 mod noise;
 mod scenery;
@@ -603,6 +604,8 @@ impl Renderer {
                 ("u_warm_col", UniformType::Float3),
                 ("u_reflect_vp", UniformType::Mat4),
                 ("u_reflect_enabled", UniformType::Float1),
+                ("u_fire_pos", UniformType::Float3),
+                ("u_fire_power", UniformType::Float1),
             ],
             &["u_shadow_map", "u_reflection"],
         );
@@ -1014,6 +1017,7 @@ struct Game {
     snow: snow::SnowSystem,
     gpu: gpu::GpuWorld,
     footprints: Vec<(Vec3, f32, f32)>,
+    firewood: firewood::State,
     left_step: bool,
     player: Player,
     look: Look,
@@ -1054,6 +1058,7 @@ impl Game {
             gpu,
             snow: snow::SnowSystem::new(seed),
             footprints: Vec::new(),
+            firewood: firewood::State::new(),
             left_step: false,
             world: w,
             player,
@@ -1106,6 +1111,7 @@ impl Game {
         self.world = w;
         self.snow = snow::SnowSystem::new(new_seed);
         self.footprints.clear();
+        self.firewood = firewood::State::new();
         self.player.reset(&self.world);
         self.seed = new_seed;
         self.r.shadow_valid = false;
@@ -1133,6 +1139,7 @@ impl Game {
     }
 
     fn release_mouse(&mut self) {
+        self.firewood.reset_interaction();
         set_cursor_grab(false);
         show_mouse(true);
         self.captured = false;
@@ -1253,6 +1260,10 @@ impl Game {
         let warm = 5.5 * self.look.night;
         wm.set_uniform("u_warm_pos", warm_pos);
         wm.set_uniform("u_warm_col", vec3(1.0, 0.50, 0.20) * warm);
+        let fire_pos = firewood::camp_position() + Vec3::Y * 0.65;
+        let fire_power = self.firewood.fire_power();
+        wm.set_uniform("u_fire_pos", fire_pos);
+        wm.set_uniform("u_fire_power", fire_power);
         wm.set_texture("u_shadow_map", self.r.shadow_rt.texture.clone());
         gl_use_material(&self.r.world_mat);
 
@@ -1286,8 +1297,8 @@ impl Game {
         if reflect {
             set_camera(&reflection_cam);
             clear_background(Color::new(0.0, 0.0, 0.0, 0.0));
-            // Only trees are reflected. The ice shader fills empty pixels with
-            // its procedural sky reflection.
+            // Reflect nearby trees, trunks, cabin and ground details.
+            // The ice shader fills empty pixels with the procedural sky.
             let shadow = self.r.shadow_rt.texture.raw_miniquad_id();
             self.gpu.scene(
                 self.r.reflection_rt.render_pass.raw_miniquad_id(),
@@ -1304,7 +1315,14 @@ impl Game {
                 shadow,
                 shadow,
                 true,
+                fire_power,
             );
+            gl_use_material(&self.r.world_mat);
+            if eye.distance(firewood::camp_position()) < 100.0 {
+                let mut fire = scenery::Builder::new();
+                fire.campfire(st, fire_power);
+                draw_mesh(&fire.mesh);
+            }
             set_default_camera();
             gl_use_default_material();
         }
@@ -1362,6 +1380,7 @@ impl Game {
             shadow,
             reflection,
             false,
+            fire_power,
         );
         gl_use_material(&self.r.world_mat);
         if eye.distance(lake_c) < 240.0 {
@@ -1371,6 +1390,26 @@ impl Game {
         if self.look.night > 0.1 && eye.distance(lake_c) < 100.0 {
             let wildlife = scenery::night_wildlife(st);
             draw_mesh(&wildlife);
+        }
+        let mut supplies = scenery::Builder::new();
+        if eye.distance(firewood::camp_position()) < 100.0 {
+            supplies.campfire(st, self.firewood.fire_power());
+        }
+        for ((ix, iz), pos) in
+            self.firewood
+                .ground_near(eye, self.seed, 22.0, &self.world.colliders)
+        {
+            supplies.firewood(
+                pos.x,
+                pos.y,
+                (ix as f32 * 0.73 + iz as f32 * 1.31).rem_euclid(TAU),
+            );
+        }
+        for pos in self.world.harvested_near(eye, 65.0) {
+            supplies.stump(pos.x, pos.y);
+        }
+        if !supplies.mesh.indices.is_empty() {
+            draw_mesh(&supplies.mesh);
         }
         let mut tracks = scenery::Builder::new();
         for &(p, yaw, born) in &self.footprints {
@@ -1600,6 +1639,74 @@ impl Game {
             Color::new(0.96, 0.97, 1.0, 0.90),
         );
 
+        let goal = format!(
+            "Firewood  {}   Delivered  {}/{}{}",
+            self.firewood.count,
+            self.firewood.delivered,
+            firewood::GOAL,
+            if self.firewood.delivered >= firewood::GOAL {
+                "  -  Goal complete"
+            } else {
+                ""
+            }
+        );
+        self.draw_text_shadow(
+            &goal,
+            margin,
+            73.0 * s,
+            px(18.0),
+            Color::new(0.98, 0.84, 0.63, 0.95),
+        );
+        let camp = firewood::camp_position();
+        let distance = vec2(camp.x - self.player.pos.x, camp.z - self.player.pos.z).length();
+        let status = format!(
+            "Campfire  {:.0}m  |  {}",
+            distance,
+            if self.firewood.fuel > 0.0 {
+                "Burning"
+            } else {
+                "Burned out"
+            }
+        );
+        self.draw_text_shadow(
+            &status,
+            margin,
+            97.0 * s,
+            px(16.0),
+            Color::new(0.92, 0.88, 0.80, 0.9),
+        );
+        if !self.paused
+            && let Some(target) = self.firewood.target
+        {
+            let label = match target.kind {
+                firewood::Kind::Ground(..) => "E  Collect firewood",
+                firewood::Kind::Tree(..) => "Hold E  Chop tree",
+                firewood::Kind::Campfire if self.firewood.count == 0 => "Campfire  Bring firewood",
+                firewood::Kind::Campfire => "Hold E  Add firewood",
+            };
+            let size = px(21.0);
+            let width = measure_text(label, None, size, 1.0).width;
+            self.draw_text_shadow(
+                label,
+                (sw - width) * 0.5,
+                sh * 0.60,
+                size,
+                Color::new(1.0, 0.94, 0.82, 1.0),
+            );
+            if self.firewood.progress > 0.0 {
+                let w = 140.0 * s;
+                let x = (sw - w) * 0.5;
+                let y = sh * 0.60 + 8.0 * s;
+                draw_rectangle(x, y, w, 4.0 * s, Color::new(0.08, 0.10, 0.15, 0.8));
+                draw_rectangle(
+                    x,
+                    y,
+                    w * (self.firewood.progress / target.duration()).clamp(0.0, 1.0),
+                    4.0 * s,
+                    Color::new(0.95, 0.72, 0.40, 1.0),
+                );
+            }
+        }
         if self.show_fps {
             let label = format!("{:.0} fps", get_fps());
             let w = measure_text(&label, None, px(18.0), 1.0).width;
@@ -1630,7 +1737,7 @@ impl Game {
             };
             let line1 = "WASD  walk    Shift  stride    Mouse  look".to_string();
             let line2 = format!("M  {sound_state}    N  night/day    Esc  pause    F3  fps");
-            let line3 = "F11  fullscreen    R  new forest".to_string();
+            let line3 = "E  collect / chop    F11  fullscreen    R  new forest".to_string();
             let wide2 = format!("{line2}    {line3}");
             let size = px(19.0);
             let gap = 25.0 * s;
@@ -1793,6 +1900,9 @@ async fn main() {
             None => game.time,
         };
         game.snow_dt = dt;
+        if !game.paused {
+            game.firewood.burn(dt);
+        }
         if game.toast_time > 0.0 {
             game.toast_time = (game.toast_time - dt).max(0.0);
         }
@@ -1883,6 +1993,44 @@ async fn main() {
                     right: is_key_down(KeyCode::D) || is_key_down(KeyCode::Right),
                     sprint: is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift),
                 };
+                if let Some(target) = game.firewood.update(
+                    &game.world,
+                    game.player.pos,
+                    game.player.dir(),
+                    is_key_down(KeyCode::E),
+                    dt,
+                ) {
+                    if target.kind == firewood::Kind::Campfire {
+                        let previous = game.firewood.delivered;
+                        let amount = game.firewood.deposit();
+                        if previous < firewood::GOAL && game.firewood.delivered >= firewood::GOAL {
+                            game.toast("FIREWOOD GOAL COMPLETE");
+                        } else if amount > 0 {
+                            game.toast("CAMPFIRE REFUELED");
+                        }
+                    }
+                    let amount = match target.kind {
+                        firewood::Kind::Campfire => 0,
+                        firewood::Kind::Ground(..) => 1,
+                        firewood::Kind::Tree(..) => {
+                            if let Some(key) = game.world.harvest_tree(target.pos) {
+                                game.gpu.invalidate(key);
+                                game.r.shadow_valid = false;
+                                3
+                            } else {
+                                0
+                            }
+                        }
+                    };
+                    game.firewood.count = game.firewood.count.saturating_add(amount);
+                    if amount > 0 {
+                        game.toast(if amount == 3 {
+                            "FIREWOOD +3"
+                        } else {
+                            "FIREWOOD +1"
+                        });
+                    }
+                }
                 let stepped = game.player.update(&game.world, &input, dt);
                 if stepped {
                     game.record_step();

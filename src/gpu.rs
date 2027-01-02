@@ -175,6 +175,8 @@ impl GpuWorld {
                         ("u_warm_col", Float3),
                         ("u_reflect_vp", Mat4),
                         ("u_reflect_enabled", Float1),
+                        ("u_fire_pos", Float3),
+                        ("u_fire_power", Float1),
                     ],
                     &["u_shadow_map", "u_reflection"],
                 ),
@@ -280,6 +282,14 @@ impl GpuWorld {
         added
     }
 
+    pub fn invalidate(&mut self, key: (i32, i32)) {
+        let mut gl = unsafe { macroquad::window::get_internal_gl() };
+        gl.flush();
+        if let Some(tile) = self.tiles.remove(&key) {
+            tile.destroy(&mut *gl.quad_context);
+        }
+    }
+
     pub fn destroy(&self) {
         let mut gl = unsafe { macroquad::window::get_internal_gl() };
         gl.flush();
@@ -346,6 +356,7 @@ impl GpuWorld {
         shadow: mq::TextureId,
         reflection: mq::TextureId,
         reflection_only: bool,
+        fire_power: f32,
     ) {
         let mut u = Vec::with_capacity(100);
         u.extend_from_slice(&projection.to_cols_array());
@@ -380,6 +391,8 @@ impl GpuWorld {
         u.extend_from_slice(&[warm, warm * 0.50, warm * 0.20]);
         u.extend_from_slice(&reflect_vp.to_cols_array());
         u.push(if reflect { 1.0 } else { 0.0 });
+        u.extend_from_slice(&(crate::firewood::camp_position() + Vec3::Y * 0.65).to_array());
+        u.push(fire_power);
         let images = [shadow, reflection];
         let mut gl = unsafe { macroquad::window::get_internal_gl() };
         gl.flush();
@@ -389,7 +402,11 @@ impl GpuWorld {
         ctx.apply_uniforms_from_bytes(u.as_ptr().cast(), u.len() * 4);
         let lake = vec3(world::LAKE_CX, world::LAKE_Y, world::LAKE_CZ);
         if reflection_only {
+            self.scenery.draw(ctx, &images);
             for tile in self.tiles.values() {
+                if tile.decor_center.distance(lake) < 85.0 + tile.decor_radius {
+                    tile.decor.draw(ctx, &images);
+                }
                 for r in &tile.regions {
                     if r.center.distance(lake) < 85.0 + r.radius {
                         for m in &r.far {

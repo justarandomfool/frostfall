@@ -46,6 +46,35 @@ impl Builder {
                 .extend_from_slice(&[base, base + i as u16, base + i as u16 + 1]);
         }
     }
+    /// Face with a per-vertex colour: the flat normal is shared by every
+    /// vertex, so gradients come purely from the interpolated vertex colour.
+    fn face_colored(&mut self, points: &[Vec3], colors: &[Vec3], material: f32) {
+        if self.mesh.vertices.len() + points.len() > u16::MAX as usize {
+            return;
+        }
+        let n = (points[1] - points[0])
+            .cross(points[2] - points[0])
+            .normalize_or_zero();
+        let base = self.mesh.vertices.len() as u16;
+        for (&p, &color) in points.iter().zip(colors.iter()) {
+            self.mesh.vertices.push(Vertex {
+                position: p,
+                uv: vec2(0.0, 0.9),
+                color: [
+                    (color.x.clamp(0.0, 1.0) * 255.0) as u8,
+                    (color.y.clamp(0.0, 1.0) * 255.0) as u8,
+                    (color.z.clamp(0.0, 1.0) * 255.0) as u8,
+                    255,
+                ],
+                normal: vec4(n.x, n.y, n.z, material),
+            });
+        }
+        for i in 1..points.len() - 1 {
+            self.mesh
+                .indices
+                .extend_from_slice(&[base, base + i as u16, base + i as u16 + 1]);
+        }
+    }
     /// Quad with explicit per-vertex UVs (used by emissive panes, whose shader
     /// reads `v_uv` as a gradient across the glass).
     fn face_uv(&mut self, points: &[Vec3; 4], uvs: &[Vec2; 4], color: Vec3, material: f32) {
@@ -158,6 +187,41 @@ impl Builder {
             self.face(&[b, b + p * rb, b + q * rb], col, mat);
         }
     }
+    /// Tapered tube whose colour blends from `ca` at `a` to `cb` at `b`.
+    #[allow(clippy::too_many_arguments)]
+    fn tube_grad(
+        &mut self,
+        a: Vec3,
+        b: Vec3,
+        ra: f32,
+        rb: f32,
+        ca: Vec3,
+        cb: Vec3,
+        sides: usize,
+        mat: f32,
+    ) {
+        let axis = (b - a).normalize_or_zero();
+        if axis == Vec3::ZERO {
+            return;
+        }
+        let u = axis
+            .cross(if axis.y.abs() > 0.9 { Vec3::X } else { Vec3::Y })
+            .normalize_or_zero();
+        let v = axis.cross(u);
+        for i in 0..sides {
+            let angle = |j: usize| j as f32 * std::f32::consts::TAU / sides as f32;
+            let d = |j| u * angle(j).cos() + v * angle(j).sin();
+            let p = d(i);
+            let q = d(i + 1);
+            self.face_colored(
+                &[a + p * ra, a + q * ra, b + q * rb, b + p * rb],
+                &[ca, ca, cb, cb],
+                mat,
+            );
+            self.face_colored(&[a, a + q * ra, a + p * ra], &[ca, ca, ca], mat);
+            self.face_colored(&[b, b + p * rb, b + q * rb], &[cb, cb, cb], mat);
+        }
+    }
     /// Closed slab: `top` is a quad wound counter-clockwise as seen from
     /// outside, extruded by `drop` to form the opposite face and the four rim
     /// faces, so the volume has an underside and edges and never shows through
@@ -171,17 +235,178 @@ impl Builder {
             self.face(&[q[i], q[j], top[j], top[i]], rim, 2.0);
         }
     }
+    pub fn campfire(&mut self, time: f32, power: f32) {
+        let o = crate::firewood::camp_position();
+        let stone = world::srgb(0.37, 0.39, 0.44);
+        let ash = world::srgb(0.14, 0.12, 0.12);
+        let charred = world::srgb(0.23, 0.15, 0.10);
+        for i in 0..12 {
+            let a = i as f32 * std::f32::consts::TAU / 12.0;
+            let r = vec3(a.cos(), 0.0, a.sin());
+            let f = vec3(-a.sin(), 0.0, a.cos());
+            let p = o + r * (0.94 + 0.035 * (a * 3.0).sin()) + Vec3::Y * 0.10;
+            self.ellipsoid(
+                p,
+                r,
+                f,
+                vec3(0.23, 0.15 + 0.025 * (a * 4.0).cos(), 0.24),
+                stone,
+                2.0,
+            );
+        }
+        self.ellipsoid(
+            o + Vec3::Y * 0.025,
+            Vec3::X,
+            -Vec3::Z,
+            vec3(0.78, 0.045, 0.78),
+            ash,
+            2.0,
+        );
+        for i in 0..3 {
+            let a = i as f32 * 1.05 + 0.35;
+            let d = vec3(a.cos(), 0.0, a.sin()) * 0.67;
+            let c = o + Vec3::Y * (0.14 + i as f32 * 0.08);
+            self.tube(c - d, c + d, 0.105, 0.095, charred, 8);
+        }
+        if power <= 0.0 {
+            return;
+        }
+        // Glowing embers nestled in the ash bed.
+        for i in 0..7 {
+            let a = i as f32 * 2.1 + 0.5;
+            let rr = 0.15 + 0.10 * ((i * 5) % 3) as f32;
+            let p = o + vec3(a.cos() * rr, 0.075, a.sin() * rr);
+            let s = 0.030 + 0.012 * ((i * 3) % 3) as f32;
+            self.ellipsoid(
+                p,
+                Vec3::X,
+                -Vec3::Z,
+                vec3(s, s * 0.65, s),
+                vec3(1.0, 0.22, 0.02),
+                5.4,
+            );
+        }
+        // Flame tongues: slim, three-segment taper with a deep-orange root
+        // grading to a pale gold tip, fanned out so each tongue reads
+        // individually instead of melting into one block.
+        let deep = vec3(1.0, 0.10, 0.008);
+        let orange = vec3(1.0, 0.30, 0.028);
+        let amber = vec3(1.0, 0.55, 0.085);
+        let pale = vec3(1.0, 0.80, 0.28);
+        for i in 0..8 {
+            let a = i as f32 * 2.39996 + 0.3;
+            let radial = if i == 0 {
+                0.0
+            } else {
+                0.16 + 0.035 * (i % 3) as f32
+            };
+            let scale = if i == 0 {
+                1.35
+            } else {
+                0.72 + 0.09 * ((i * 7) % 4) as f32
+            };
+            let base = o + vec3(a.cos() * radial, 0.19, a.sin() * radial);
+            let h = (0.52 + 0.26 * (time * 5.1 + i as f32 * 1.9).sin().abs())
+                * (0.42 + power * 0.72)
+                * scale;
+            let sway_x = 0.10 * (time * 3.3 + a).sin() + 0.04 * (time * 4.0 + a).sin();
+            let sway_z = 0.06 * (time * 4.0 + a).cos();
+            let p1 = base + vec3(sway_x * 0.35, h * 0.42, sway_z * 0.35);
+            let p2 = base + vec3(sway_x * 0.75, h * 0.76, sway_z * 0.75);
+            let p3 = base + vec3(sway_x, h, sway_z);
+            let r = if i == 0 { 0.095 } else { 0.082 };
+            self.tube_grad(base, p1, r, r * 0.72, deep, orange, 6, 5.4);
+            self.tube_grad(p1, p2, r * 0.72, r * 0.40, orange, amber, 6, 5.4);
+            self.tube_grad(p2, p3, r * 0.40, 0.002, amber, pale, 6, 5.4);
+        }
+        for i in 0..9 {
+            let phase = (time * 0.42 + i as f32 * 0.113).fract();
+            let a = i as f32 * 2.4 + time * 0.7;
+            let p = o + vec3(
+                a.cos() * phase * 0.45,
+                0.55 + phase * 1.6,
+                a.sin() * phase * 0.45,
+            );
+            let size = 0.024 * (1.0 - phase);
+            self.ellipsoid(
+                p,
+                Vec3::X,
+                -Vec3::Z,
+                vec3(size, size * 1.7, size),
+                vec3(1.0, 0.42, 0.08),
+                5.4,
+            );
+        }
+    }
+
+    pub fn firewood(&mut self, x: f32, z: f32, seed: f32) {
+        let y = world::ground_height(x, z);
+        let a = seed * 2.39996;
+        let f = vec3(a.sin(), 0.0, a.cos());
+        let r = vec3(f.z, 0.0, -f.x);
+        let bark = world::srgb(0.32, 0.21, 0.13);
+        let cut = world::srgb(0.75, 0.56, 0.34);
+        for (offset, lift, len) in [(-0.12, 0.09, 0.48), (0.12, 0.10, 0.42), (0.0, 0.24, 0.39)] {
+            let center = vec3(x, y + lift, z) + r * offset;
+            let start = center - f * len;
+            let end = center + f * len;
+            self.tube(start, end, 0.09, 0.08, bark, 7);
+            self.tube(start - f * 0.004, start, 0.065, 0.065, cut, 7);
+            self.tube(end, end + f * 0.004, 0.058, 0.058, cut, 7);
+        }
+    }
+
+    pub fn stump(&mut self, x: f32, z: f32) {
+        let y = world::ground_height(x, z);
+        let bark = world::srgb(0.30, 0.20, 0.12);
+        let cut = world::srgb(0.70, 0.52, 0.32);
+        self.tube(
+            vec3(x, y - 0.15, z),
+            vec3(x, y + 0.42, z),
+            0.37,
+            0.27,
+            bark,
+            10,
+        );
+        self.tube(
+            vec3(x, y + 0.42, z),
+            vec3(x, y + 0.435, z),
+            0.245,
+            0.245,
+            cut,
+            10,
+        );
+        self.tube(
+            vec3(x, y + 0.435, z),
+            vec3(x, y + 0.44, z),
+            0.10,
+            0.10,
+            bark,
+            10,
+        );
+    }
+
     pub fn footprint(&mut self, p: Vec3, yaw: f32, fade: f32) {
         let f = vec3(yaw.sin(), 0.0, -yaw.cos());
         let r = vec3(yaw.cos(), 0.0, yaw.sin());
-        let col = world::srgb(0.61 + 0.20 * fade, 0.69 + 0.16 * fade, 0.80 + 0.11 * fade);
+        // Fresh prints are dark trodden earth showing through the snow; they
+        // slowly fill with pale blue-grey slush and finally blend back into
+        // the snow so nothing pops out as they age.
+        let dirt = world::srgb(0.43, 0.31, 0.18);
+        let packed = world::srgb(0.60, 0.60, 0.65);
+        let snow = world::srgb(0.88, 0.91, 0.97);
+        let col = if fade < 0.40 {
+            dirt.lerp(packed, fade / 0.40)
+        } else {
+            packed.lerp(snow, (fade - 0.40) / 0.60)
+        };
         let edge = |i: usize| {
             let a = -(i as f32) * std::f32::consts::TAU / 12.0;
             let q = p + r * (a.cos() * 0.105) + f * (a.sin() * 0.22);
-            vec3(q.x, world::ground_height(q.x, q.z) + 0.035, q.z)
+            vec3(q.x, world::ground_height(q.x, q.z) + 0.032, q.z)
         };
         for i in 0..12 {
-            self.face(&[p + Vec3::Y * 0.025, edge(i + 1), edge(i)], col, 2.0);
+            self.face(&[p + Vec3::Y * 0.028, edge(i + 1), edge(i)], col, 2.0);
         }
     }
 }
@@ -462,12 +687,14 @@ fn add_undergrowth(b: &mut Builder, tx: i32, tz: i32, seed: u32) {
     let grass = world::srgb(0.45, 0.37, 0.22);
     let green = world::srgb(0.19, 0.28, 0.22);
     let snow = world::srgb(0.88, 0.92, 0.98);
-    let straw = world::srgb(0.62, 0.52, 0.30);
-    let reed = world::srgb(0.50, 0.42, 0.25);
-    let cattail = world::srgb(0.28, 0.19, 0.11);
-    let bog_moss = world::srgb(0.33, 0.36, 0.28);
+    // Frostfen palette: everything is rime-coated so the mire reads as part of
+    // the same snowbound world instead of a warm pocket of autumn marsh.
+    let straw = world::srgb(0.80, 0.76, 0.62);
+    let reed = world::srgb(0.76, 0.74, 0.68);
+    let cattail = world::srgb(0.64, 0.58, 0.55);
+    let bog_moss = world::srgb(0.52, 0.60, 0.66);
     let (center_fen, _) = world::fen_sample(x0 + world::TILE * 0.5, z0 + world::TILE * 0.5);
-    let attempts = if center_fen > 0.3 { 170 } else { 66 };
+    let attempts = if center_fen > 0.3 { 160 } else { 66 };
     for _ in 0..attempts {
         let x = rng.range(x0 + 0.6, x0 + world::TILE - 0.6);
         let z = rng.range(z0 + 0.6, z0 + world::TILE - 0.6);
@@ -478,48 +705,78 @@ fn add_undergrowth(b: &mut Builder, tx: i32, tz: i32, seed: u32) {
         if world::lake_e(x, z) < 1.25 {
             continue;
         }
+        // Keep the campfire ring, the cabin and the spawn woodpile clear.
+        let fx = x - crate::firewood::CAMP_X;
+        let fz = z - crate::firewood::CAMP_Z;
+        if fx * fx + fz * fz < 1.9 * 1.9 {
+            continue;
+        }
+        if (x - CABIN_X).abs() < 3.3 && (z - CABIN_Z).abs() < 2.8 {
+            continue;
+        }
+        let px0 = x - (world::SPAWN_X + 1.0);
+        let pz0 = z - (world::SPAWN_Z - 3.0);
+        if px0 * px0 + pz0 * pz0 < 0.75 * 0.75 {
+            continue;
+        }
         let (fen, _) = world::fen_sample(x, z);
         let y = world::ground_height(x, z);
         let p = vec3(x, y - 0.03, z);
         if fen >= 0.35 {
-            // ---- Frostfen: reeds through the ice, sedge tufts, mossy tussocks
+            // ---- Frostfen: snow-capped tussocks, frosty sedge, rime reeds
             if world::on_ice(x, z) {
-                if r2 >= 0.84 {
+                if r2 >= 0.80 {
                     continue;
                 }
-                // Cattail / reed clusters pushing through the pool ice.
-                let stalks = 3 + (r1 * 4.0) as usize;
+                // Sparse frozen reed clusters pushing through the pool ice.
+                let stalks = 2 + (r1 * 3.0) as usize;
                 for _ in 0..stalks {
                     let a = rng3.range(0.0, std::f32::consts::TAU);
-                    let lean = rng3.range(0.05, 0.22);
-                    let h = rng3.range(0.75, 1.45);
+                    let lean = rng3.range(0.05, 0.20);
+                    let h = rng3.range(0.65, 1.25);
                     let base = p + vec3(a.cos() * lean, 0.0, a.sin() * lean);
                     let tip = base + vec3(a.cos() * lean * 1.6, h, a.sin() * lean * 1.6);
                     b.tube(base, tip, 0.012, 0.008, reed, 4);
                     if rng3.f32() < 0.55 {
-                        // Brown velvet cattail head below the whisper-thin tip.
-                        let head = tip - vec3(0.0, rng3.range(0.20, 0.32), 0.0);
-                        b.tube(head, head + Vec3::Y * 0.20, 0.036, 0.032, cattail, 5);
+                        // Rime-capped seed head below the whisper-thin tip.
+                        let head = tip - vec3(0.0, rng3.range(0.18, 0.28), 0.0);
+                        b.tube(head, head + Vec3::Y * 0.17, 0.032, 0.028, cattail, 5);
+                        b.tube(
+                            head + Vec3::Y * 0.17,
+                            head + Vec3::Y * 0.235,
+                            0.034,
+                            0.016,
+                            snow,
+                            5,
+                        );
                     }
                 }
-            } else if r2 < 0.72 {
-                // Frosted sedge tussock: a fan of tall straw / moss blades.
-                let blades = 6 + (r1 * 4.0) as usize;
-                let tall = rng3.range(0.32, 0.68);
+            } else if r2 < 0.62 {
+                // Frosted sedge tussock: pale blades rising from a snow skirt.
+                let blades = 5 + (r1 * 3.0) as usize;
+                let tall = rng3.range(0.26, 0.56);
+                b.tube(
+                    p - Vec3::Y * 0.05,
+                    p + Vec3::Y * 0.075,
+                    0.17,
+                    0.085,
+                    snow,
+                    6,
+                );
                 for j in 0..blades {
                     let a = j as f32 * 1.15 + rng3.range(-0.4, 0.4);
                     let d = vec3(a.cos(), 0.0, a.sin());
-                    let bend = rng3.range(0.18, 0.42);
+                    let bend = rng3.range(0.16, 0.38);
                     let tip = p + d * (bend + 0.12) + Vec3::Y * (tall * rng3.range(0.7, 1.15));
-                    let side = vec3(-d.z, 0.0, d.x) * 0.042;
+                    let side = vec3(-d.z, 0.0, d.x) * 0.038;
                     let col = if j % 3 == 0 { bog_moss } else { straw };
                     b.face(&[p - side, p + side, tip], col, 2.0);
                     b.face(&[tip, p + side, p - side], col, 2.0);
                 }
             } else {
-                // Low mossy bog tussock with a rounded snow cap resting on it.
+                // Low frost-dusted moss tussock under a rounded snow cap.
                 let rad = rng3.range(0.22, 0.42);
-                let top_y = rng3.range(0.18, 0.32);
+                let top_y = rng3.range(0.16, 0.28);
                 b.tube(
                     p - Vec3::Y * 0.08,
                     p + Vec3::Y * top_y,
@@ -530,9 +787,9 @@ fn add_undergrowth(b: &mut Builder, tx: i32, tz: i32, seed: u32) {
                 );
                 b.tube(
                     p + Vec3::Y * (top_y - 0.04),
-                    p + Vec3::Y * (top_y + rng3.range(0.10, 0.17)),
-                    rad * 0.66,
-                    rad * 0.36,
+                    p + Vec3::Y * (top_y + rng3.range(0.11, 0.18)),
+                    rad * 0.68,
+                    rad * 0.38,
                     snow,
                     6,
                 );
@@ -540,7 +797,7 @@ fn add_undergrowth(b: &mut Builder, tx: i32, tz: i32, seed: u32) {
             continue;
         }
         // ---- Snowfield undergrowth (unchanged mix from the valley floor)
-        if kind < 0.18 {
+        if kind < 0.20 {
             // Low, snow-tipped shrubs with branching stems.
             for j in 0..5 {
                 let a = j as f32 * 1.2566 + rng3.f32() * 0.4;
@@ -549,7 +806,7 @@ fn add_undergrowth(b: &mut Builder, tx: i32, tz: i32, seed: u32) {
                 b.box_at(tip, vec3(0.10, 0.075, 0.10), green, 2.0);
                 b.box_at(tip + Vec3::Y * 0.065, vec3(0.095, 0.026, 0.095), snow, 2.0);
             }
-        } else if kind < 0.30 {
+        } else if kind < 0.225 {
             let dir = vec3(rng3.range(-1.0, 1.0), 0.0, rng3.range(-1.0, 1.0)).normalize_or_zero();
             let end = p + dir * rng3.range(1.3, 2.8);
             let end = vec3(end.x, world::ground_height(end.x, end.z) + 0.10, end.z);
@@ -701,6 +958,13 @@ mod tests {
         assert_valid(&fen);
         assert_valid(&birds(12.0));
         assert_valid(&night_wildlife(12.0));
+        let mut fire = Builder::new();
+        fire.campfire(12.0, 1.0);
+        assert_valid(&fire.mesh);
+        let mut ashes = Builder::new();
+        ashes.campfire(12.0, 0.0);
+        assert_valid(&ashes.mesh);
+        assert!(fire.mesh.vertices.len() > ashes.mesh.vertices.len());
         let eye = vec3(0.0, 2.0, 0.0);
         assert_valid(&vapour(1.0, eye, -Vec3::Z, Vec3::X, Vec3::Y, 0.0));
         assert_valid(&vapour(1.0, eye, -Vec3::Z, Vec3::X, Vec3::Y, 1.0));
@@ -796,18 +1060,43 @@ impl Builder {
             2.0,
         );
         for side in [-1.0f32, 1.0] {
+            // Pale throat and subtle winter flank markings.
+            self.ellipsoid(
+                p(side * 0.22, 1.12, 0.42),
+                r,
+                f,
+                vec3(0.12, 0.23, 0.19) * scale,
+                cream,
+                2.25,
+            );
+            for j in 0..4 {
+                let z = -0.40 + j as f32 * 0.19;
+                self.ellipsoid(
+                    p(side * 0.285, 1.16 + 0.035 * (j as f32).sin(), z),
+                    r,
+                    f,
+                    vec3(0.035, 0.055, 0.080) * scale,
+                    flank,
+                    2.25,
+                );
+            }
+        }
+        for side in [-1.0f32, 1.0] {
             for front in [-1.0f32, 1.0] {
+                let stride = (time * 4.2 + x * 0.3).sin() * side * front;
+                let swing = stride * 0.20;
+                let lift = stride.max(0.0) * 0.075;
                 let hip = p(side * 0.19, 0.96, front * 0.39);
                 let knee = p(
                     side * 0.19,
-                    0.48,
-                    front * 0.42 - if front < 0.0 { 0.10 } else { 0.0 },
+                    0.48 + lift * 0.4,
+                    front * 0.42 + swing * 0.5 - if front < 0.0 { 0.10 } else { 0.0 },
                 );
-                let ankle = p(side * 0.19, 0.10, front * 0.43);
+                let ankle = p(side * 0.19, 0.10 + lift, front * 0.43 + swing);
                 self.tube_mat(hip, knee, 0.105 * scale, 0.058 * scale, fur, 6, 2.25);
                 self.tube_mat(knee, ankle, 0.058 * scale, 0.038 * scale, flank, 6, 2.25);
                 self.ellipsoid(
-                    p(side * 0.19, 0.065, front * 0.43 + 0.035),
+                    p(side * 0.19, 0.065 + lift, front * 0.43 + 0.035 + swing),
                     r,
                     f,
                     vec3(0.057, 0.07, 0.10) * scale,
@@ -847,6 +1136,14 @@ impl Builder {
         for side in [-1.0f32, 1.0] {
             let ear = head + r * side * 0.19 * scale + Vec3::Y * 0.15 * scale - f * 0.07 * scale;
             self.ellipsoid(ear, r, f, vec3(0.12, 0.17, 0.075) * scale, fur, 2.25);
+            self.ellipsoid(
+                ear + f * 0.055 * scale,
+                r,
+                f,
+                vec3(0.075, 0.11, 0.035) * scale,
+                cream,
+                2.25,
+            );
             let eye = head + r * side * 0.153 * scale + f * 0.10 * scale + Vec3::Y * 0.045 * scale;
             self.ellipsoid(
                 eye,
@@ -877,7 +1174,8 @@ impl Builder {
         }
     }
     fn hare(&mut self, x: f32, z: f32, yaw: f32, time: f32) {
-        let o = vec3(x, world::ground_height(x, z) - 0.025, z);
+        let hop = (time * 3.2 + x).sin().max(0.0).powi(2) * 0.085;
+        let o = vec3(x, world::ground_height(x, z) - 0.025 + hop, z);
         let r = vec3(yaw.cos(), 0.0, yaw.sin());
         let f = vec3(yaw.sin(), 0.0, -yaw.cos());
         let fur = world::srgb(0.77, 0.78, 0.76);
@@ -891,8 +1189,26 @@ impl Builder {
             white,
             2.0,
         );
+        for side in [-1.0f32, 1.0] {
+            self.ellipsoid(
+                o + r * side * 0.105 - f * 0.13 + Vec3::Y * 0.18,
+                r,
+                f,
+                vec3(0.105, 0.15, 0.17),
+                fur,
+                2.25,
+            );
+        }
         let head = o + f * 0.23 + Vec3::Y * 0.39;
         self.ellipsoid(head, r, f, vec3(0.13, 0.14, 0.15), white, 2.25);
+        self.ellipsoid(
+            head + f * 0.135 - Vec3::Y * 0.035,
+            r,
+            f,
+            vec3(0.052, 0.045, 0.045),
+            world::srgb(0.34, 0.25, 0.24),
+            2.0,
+        );
         for side in [-1.0f32, 1.0] {
             let ear = head + r * side * 0.068 + Vec3::Y * 0.21
                 - f * (0.045 + 0.02 * (time * 1.8 + x).sin());
@@ -928,9 +1244,21 @@ impl Builder {
 /// Quiet wildlife near the cabin and meadow at night.
 pub fn night_wildlife(time: f32) -> Mesh {
     let mut b = Builder::new();
-    b.deer(-7.0, -32.0, 0.65, 1.0, time);
-    b.deer(-9.1, -33.0, 0.35, 0.78, time + 1.0);
-    b.hare(8.3, -60.5, -0.8, time);
-    b.hare(1.8, -59.7, 0.6, time + 2.0);
+    // Slow elliptical routes with headings derived from the route tangent.
+    let route = |cx: f32, cz: f32, rx: f32, rz: f32, phase: f32| {
+        let x = cx + rx * phase.cos();
+        let z = cz + rz * phase.sin();
+        let dx = -rx * phase.sin();
+        let dz = rz * phase.cos();
+        (x, z, dx.atan2(-dz))
+    };
+    for (cx, cz, phase, scale) in [(-7.0, -32.0, 0.0, 1.0), (-9.1, -33.0, 0.7, 0.78)] {
+        let (x, z, yaw) = route(cx, cz, 2.8, 2.0, time * 0.16 + phase);
+        b.deer(x, z, yaw, scale, time);
+    }
+    for (cx, cz, phase) in [(8.3, -60.5, 0.0), (1.8, -59.7, 2.0)] {
+        let (x, z, yaw) = route(cx, cz, 1.4, 1.0, time * 0.27 + phase);
+        b.hare(x, z, yaw, time + phase);
+    }
     b.mesh
 }

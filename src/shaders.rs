@@ -62,6 +62,8 @@ uniform mat4 u_reflect_vp;
 uniform float u_reflect_enabled;
 uniform vec3 u_warm_pos;
 uniform vec3 u_warm_col;
+uniform vec3 u_fire_pos;
+uniform float u_fire_power;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -200,6 +202,11 @@ void main() {
             float heart = 1.0 - smoothstep(0.08, 0.78, rr);
             float glow = 0.60 + 0.62 * heart;
             col = albedo * mix(2.2, 4.6, u_night) * glow * flick;
+        } else if (mat > 5.25 && mat < 5.45) {
+            // Campfire flames and embers: every vertex already carries the
+            // orange-to-gold gradient, so a modest gain keeps the colour
+            // saturated through the tone mapper and lets bloom carry the halo.
+            col = albedo * mix(1.0, 1.70, u_night) * flick;
         } else if (mat < 5.75) {
             // Lantern pane and eave icicles: steady emissive.
             col = albedo * mix(2.3, 4.8, u_night) * flick;
@@ -274,22 +281,21 @@ void main() {
             float d1 = fbm3(wp * 0.13 + vec2(1.7, 4.2));
             float d2 = vnoise(wp * 0.85 + vec2(9.3, 2.1));
             albedo *= mix(0.82 + 0.26 * d1, 0.86 + 0.24 * d1, bog) + 0.07 * d2 * (1.0 - 0.6 * bog);
-            // Frozen bog: pale frost pockets, dark fibrous peat and straw
-            // stubble add the fine detail the 2 m terrain mesh cannot carry.
+            // Frozen bog: bright rime pockets and pale frosted stubble over the
+            // snow, so the mire keeps the same cold palette as the open fields.
             float frost = 0.0;
             if (bog > 0.002) {
                 float fm = fbm3(wp * 0.21 + vec2(6.3, 2.8));
                 float fm2 = vnoise(wp * 1.55 + vec2(2.2, 8.4));
-                frost = smoothstep(0.46, 0.70, fm + (fm2 - 0.5) * 0.22);
-                vec3 frostCol = vec3(0.42, 0.48, 0.56) * (0.88 + 0.20 * fm2);
-                albedo = mix(albedo, frostCol, bog * frost * 0.72);
-                float stubble = smoothstep(0.68, 0.88, vnoise(wp * 2.7 + vec2(4.1, 1.3)))
-                    * smoothstep(0.40, 0.62, fm);
-                albedo = mix(albedo, vec3(0.23, 0.17, 0.085), bog * stubble * 0.50);
-                // Frozen peat is rough and porous; a touch of blue skylight
-                // scattering keeps shaded banks from crushing to black next to
-                // the snow.
-                albedo += vec3(0.030, 0.038, 0.052) * bog * (1.0 - 0.45 * frost);
+                frost = smoothstep(0.32, 0.62, fm + (fm2 - 0.5) * 0.22);
+                vec3 frostCol = vec3(0.70, 0.78, 0.90) * (0.88 + 0.20 * fm2);
+                albedo = mix(albedo, frostCol, bog * frost * 0.74);
+                float stubble = smoothstep(0.70, 0.90, vnoise(wp * 2.7 + vec2(4.1, 1.3)))
+                    * smoothstep(0.42, 0.64, fm);
+                albedo = mix(albedo, vec3(0.50, 0.47, 0.42), bog * stubble * 0.34);
+                // Frozen bog is rough and porous; a touch of blue skylight
+                // scattering keeps shaded hollows luminous next to the snow.
+                albedo += vec3(0.024, 0.034, 0.052) * bog * (1.0 - 0.45 * frost);
             }
             // Cheap noise-derived normal perturbation: wind-packed ripples and
             // little drifts that catch the low sun.
@@ -306,7 +312,7 @@ void main() {
             float s2 = vnoise(vec2(wc * 0.09 - u_time * 0.33, wc2 * 0.42 + 7.0));
             float drift = smoothstep(0.54, 0.88, s1 * 0.62 + s2 * 0.48);
             albedo += vec3(0.032, 0.032, 0.038) * drift * ao * (1.0 - bog);
-            float bare = bog * (1.0 - 0.62 * frost);
+            float bare = bog * 0.42 * (1.0 - 0.60 * frost);
             snowMask = clamp(1.0 - bare, 0.0, 1.0);
             wrap = mix(0.38, 0.24, bare);
             specAmt = mix(0.26, 0.06, bare);
@@ -418,6 +424,14 @@ void main() {
         float watt = 1.0 / (1.0 + 0.30 * wd2 + 0.055 * wd2 * wd2);
         float wndl = clamp(dot(N, wd * inversesqrt(wd2 + 0.0001)) * 0.72 + 0.28, 0.0, 1.0);
         col += albedo * u_warm_col * watt * wndl;
+        vec3 fd = u_fire_pos - v_world;
+        float fd2 = dot(fd, fd);
+        float fndl = clamp(dot(N, fd * inversesqrt(fd2 + 0.001)) * 0.7 + 0.3, 0.0, 1.0);
+        float flicker = 0.88 + 0.12 * sin(u_time * 8.1) * sin(u_time * 4.7);
+        // Warm orange pool: gentle in daylight, the main light source at night.
+        float fireGain = mix(0.35, 1.0, u_night) * flicker;
+        col += albedo * vec3(1.0, 0.36, 0.085) * (2.7 * u_fire_power * fireGain)
+             * fndl / (1.0 + 0.26 * fd2 + 0.004 * fd2 * fd2);
     }
 
     col = apply_fog(col, v_world);
