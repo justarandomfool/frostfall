@@ -4,7 +4,7 @@
 [![macroquad](https://img.shields.io/badge/engine-macroquad%200.4-blue)](https://macroquad.rs/)
 [![Assets](https://img.shields.io/badge/runtime%20assets-0%20files%20(pure%20code)-brightgreen)](#why-pure-code)
 [![Size](https://img.shields.io/badge/exe%20size-1.34%20MB-informational)](https://github.com/justarandomfool/frostfall/releases/latest)
-[![Download](https://img.shields.io/badge/zip%20size-~676%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
+[![Download](https://img.shields.io/badge/zip%20size-~695%20KB-success)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![Made with AI](https://img.shields.io/badge/made%20with-AI-8A2BE2)](#credits--transparency)
 [![Release](https://img.shields.io/github/v/release/justarandomfool/frostfall?label=latest)](https://github.com/justarandomfool/frostfall/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
@@ -265,7 +265,7 @@ Grab the ready-to-play build from the [Releases page](https://github.com/justara
 ### Windows 10/11 x64
 - **`frostfall.exe`** — single self-contained executable.
   No installer, no asset files, no VC++ redistributable needed.
-- **`frostfall-v0.5.2-windows-x64.zip`** — the same exe plus this README (~676 KB).
+- **`frostfall-v0.5.2-windows-x64.zip`** - the same exe plus this README (~695 KB).
 
 Double-click `frostfall.exe`, click the window once to capture the mouse, and
 walk. The game hides the empty console window automatically when launched from
